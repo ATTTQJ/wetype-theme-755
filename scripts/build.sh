@@ -15,7 +15,7 @@ xcrun --sdk iphoneos clang \
   -Wall -Wextra -Werror=return-type -O2 -dynamiclib \
   "-DWT_APP_GROUP=\"$group\"" \
   -Wl,-install_name,@rpath/WeTypeTheme.dylib \
-  -framework Foundation -framework UIKit -framework QuartzCore \
+  -framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics \
   Sources/WTTheme.m Sources/WTSettings.m Sources/WTKeyboard.m \
   -o dist/WeTypeTheme.dylib
 

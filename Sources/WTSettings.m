@@ -195,11 +195,16 @@ static void WTAddEntry(UIViewController *controller) {
                         initWithRootViewController:[WTSettingsController new]];
         [host presentViewController:settings animated:YES completion:nil];
     }];
-    if (controller.navigationController && !controller.navigationController.navigationBarHidden) {
-        UIBarButtonItem *entry = [[UIBarButtonItem alloc] initWithPrimaryAction:action menu:nil];
+    UIBarButtonItem *navEntry = nil;
+    if (@available(iOS 16.0, *)) {
+        if (controller.navigationController && !controller.navigationController.navigationBarHidden) {
+            navEntry = [[UIBarButtonItem alloc] initWithPrimaryAction:action menu:nil];
+        }
+    }
+    if (navEntry) {
         NSArray *items = controller.navigationItem.rightBarButtonItems ?: @[];
-        controller.navigationItem.rightBarButtonItems = [items arrayByAddingObject:entry];
-        objc_setAssociatedObject(controller, &WTEntryKey, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        controller.navigationItem.rightBarButtonItems = [items arrayByAddingObject:navEntry];
+        objc_setAssociatedObject(controller, &WTEntryKey, navEntry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
     UIButtonConfiguration *style = UIButtonConfiguration.tintedButtonConfiguration;
