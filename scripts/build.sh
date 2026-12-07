@@ -19,6 +19,6 @@ xcrun --sdk iphoneos clang \
   Sources/WTTheme.m Sources/WTSettings.m Sources/WTKeyboard.m \
   -o dist/WeTypeTheme.dylib
 
-xcrun lipo -verify_arch arm64 dist/WeTypeTheme.dylib
+xcrun lipo dist/WeTypeTheme.dylib -verify_arch arm64
 xcrun otool -hv dist/WeTypeTheme.dylib | grep -q DYLIB
 (cd dist && shasum -a 256 WeTypeTheme.dylib > SHA256.txt)
