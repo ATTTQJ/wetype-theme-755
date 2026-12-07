@@ -1,0 +1,31 @@
+name: Build WeType Theme
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_group:
+        description: App Group authorized for both the app and keyboard
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build for iPhone
+        env:
+          WETYPE_APP_GROUP: ${{ inputs.app_group }}
+        run: bash scripts/build.sh
+      - name: Upload theme dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: WeTypeTheme-4.0.2-755-arm64
+          path: |
+            dist/WeTypeTheme.dylib
+            dist/SHA256.txt
+          if-no-files-found: error
