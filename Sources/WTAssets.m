@@ -16,6 +16,7 @@ NSArray<NSArray<NSString *> *> *WTIconSlots(void) {
         @[@"capsLock", @"大小写 · 大写锁定", @"capslock.fill"],
         @[@"language", @"中英切换键", @"character.bubble"],
         @[@"globe", @"键盘内切换键", @"globe"],
+        @[@"candidateExpand", @"候选栏展开键", @"chevron.down"],
     ];
 }
 

@@ -51,7 +51,7 @@
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 5; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@1, @2, @8, @4, @1][section] integerValue];
+    return [@[@1, @2, @9, @4, @1][section] integerValue];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -126,7 +126,7 @@
     cell.textLabel.adjustsFontForContentSizeCategory = YES;
     cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
     if (path.section == 2) {
-        cell.textLabel.text = @[@"启用主题", @"配色预设", @"自定义配色", @"字体", @"图标预设", @"自定义图标", @"按键音", @"回车键"][path.row];
+        cell.textLabel.text = @[@"启用主题", @"配色预设", @"自定义配色", @"字体", @"图标预设", @"自定义图标", @"按键音", @"回车键", @"分项外观"][path.row];
         if (path.row == 0) {
             cell.accessoryView = [self switchForKey:WTEnabled title:cell.textLabel.text];
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
@@ -513,7 +513,11 @@
         [tableView scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]
                          atScrollPosition:UITableViewScrollPositionTop animated:YES];
     } else if (path.section == 2) {
-        if (path.row == 7) {
+        if (path.row == 8) {
+            __weak WTSettingsController *weakSelf = self;
+            [self.navigationController pushViewController:WTElementSettingsController(self.values,
+                ^BOOL(NSDictionary *values) { return [weakSelf save:values]; }) animated:YES];
+        } else if (path.row == 7) {
             [self showReturnOptionsFrom:[tableView cellForRowAtIndexPath:path]];
         } else if (path.row == 6) {
             [self showClickSoundOptionsFrom:[tableView cellForRowAtIndexPath:path]];

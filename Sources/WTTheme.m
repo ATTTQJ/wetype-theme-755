@@ -36,7 +36,7 @@ NSString *WTAcknowledgementName(NSString *revision) {
 
 NSDictionary *WTDefaults(void) {
     return @{WTEnabled:@NO, WTPalette:@(WTPaletteOriginal), WTRadius:@9, WTGap:@0, WTFont:@0, WTIcons:@0,
-             WTAutoReload:@YES, WTCustomColors:@{}, WTFontAsset:@{}, WTIconAssets:@{}, WTAudioAsset:@{}, WTReturnMode:@(WTReturnOriginal), WTReturnText:@""};
+             WTAutoReload:@YES, WTCustomColors:@{}, WTFontAsset:@{}, WTIconAssets:@{}, WTAudioAsset:@{}, WTReturnMode:@(WTReturnOriginal), WTReturnText:@"", @"elementMetrics":@{}};
 }
 
 NSURL *WTContainerURL(void) {
@@ -91,7 +91,7 @@ NSDictionary *WTReadSettingsWithStatus(NSString **status) {
             valid[key] = number;
         }
     }
-    for (NSString *key in @[WTCustomColors, WTFontAsset, WTIconAssets, WTAudioAsset]) {
+    for (NSString *key in @[WTCustomColors, WTFontAsset, WTIconAssets, WTAudioAsset, @"elementMetrics"]) {
         if ([saved[key] isKindOfClass:NSDictionary.class]) valid[key] = saved[key];
     }
     NSString *returnText = saved[WTReturnText];
@@ -125,8 +125,7 @@ static UIColor *WTColor(unsigned int rgb) {
                             blue:(rgb & 255) / 255.0 alpha:1];
 }
 
-UIColor *WTThemeColor(NSDictionary *settings, BOOL dark, NSString *role) {
-    NSString *key = [NSString stringWithFormat:@"%@.%@", dark ? @"dark" : @"light", role];
+static UIColor *WTColorOverride(NSDictionary *settings, NSString *key) {
     NSArray *rgba = settings[WTCustomColors][key];
     if ([rgba isKindOfClass:NSArray.class] && rgba.count == 4) {
         BOOL valid = YES;
@@ -137,6 +136,29 @@ UIColor *WTThemeColor(NSDictionary *settings, BOOL dark, NSString *role) {
         if (valid) return [UIColor colorWithRed:[rgba[0] doubleValue] green:[rgba[1] doubleValue]
                                           blue:[rgba[2] doubleValue] alpha:[rgba[3] doubleValue]];
     }
+    return nil;
+}
+
+UIColor *WTElementColor(NSDictionary *settings, BOOL dark, NSString *element, NSString *role) {
+    if (!element) return nil;
+    NSString *key = [NSString stringWithFormat:@"%@.element.%@.%@", dark ? @"dark" : @"light", element, role];
+    return WTColorOverride(settings, key);
+}
+
+NSNumber *WTElementMetric(NSDictionary *settings, NSString *element, NSString *metric) {
+    NSString *key = [NSString stringWithFormat:@"%@.%@", element, metric];
+    id number = settings[@"elementMetrics"][key];
+    if (![number isKindOfClass:NSNumber.class]) return nil;
+    double value = [number doubleValue];
+    double minimum = [metric isEqual:@"size"] ? 16 : 0;
+    double maximum = [metric isEqual:@"size"] ? 44 : 24;
+    return isfinite(value) && value >= minimum && value <= maximum ? number : nil;
+}
+
+UIColor *WTThemeColor(NSDictionary *settings, BOOL dark, NSString *role) {
+    NSString *key = [NSString stringWithFormat:@"%@.%@", dark ? @"dark" : @"light", role];
+    UIColor *custom = WTColorOverride(settings, key);
+    if (custom) return custom;
     NSInteger palette = [settings[WTPalette] integerValue];
     if (palette == WTPaletteMatte) {
         if ([role isEqualToString:@"background"]) return WTColor(dark ? 0x182430 : 0xdce7ed);

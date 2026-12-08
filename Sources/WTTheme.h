@@ -35,6 +35,10 @@ FOUNDATION_EXPORT UIColor *WTKeyColor(NSInteger palette, BOOL dark, BOOL functio
 FOUNDATION_EXPORT UIColor *WTIconColor(NSInteger palette, BOOL dark);
 FOUNDATION_EXPORT UIFont *WTFontWithChoice(UIFont *font, NSInteger choice);
 FOUNDATION_EXPORT UIColor *WTThemeColor(NSDictionary *settings, BOOL dark, NSString *role);
+FOUNDATION_EXPORT UIColor *WTElementColor(NSDictionary *settings, BOOL dark, NSString *element, NSString *role);
+FOUNDATION_EXPORT NSNumber *WTElementMetric(NSDictionary *settings, NSString *element, NSString *metric);
+FOUNDATION_EXPORT UITableViewController *WTElementSettingsController(NSDictionary *settings,
+                                                                  BOOL (^save)(NSDictionary *values));
 FOUNDATION_EXPORT UIFont *WTThemeFont(NSDictionary *settings, UIFont *base);
 FOUNDATION_EXPORT UIImage *WTThemeImage(NSDictionary *settings, NSString *slot);
 typedef NS_ENUM(NSInteger, WTAssetKind) { WTAssetIcon, WTAssetFont, WTAssetAudio };
