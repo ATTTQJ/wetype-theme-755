@@ -58,6 +58,12 @@ NSArray<NSArray<NSString *> *> *WTObservedToolbarTools(void) {
 }
 
 NSNumber *WTDefaultMetric(NSString *element, NSString *metric) {
+    if ([metric hasPrefix:@"offset"]) return @0;
+    if ([metric isEqual:@"gap"]) return @4;
+    if ([element isEqual:@"space"]) {
+        if ([metric isEqual:@"textSize"]) return @12;
+        if ([metric isEqual:@"iconSize"]) return @18;
+    }
     if ([element isEqual:@"logoText"]) {
         return @{@"backgroundWidth":@92, @"backgroundHeight":@30, @"radius":@10}[metric];
     }

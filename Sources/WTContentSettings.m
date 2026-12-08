@@ -29,16 +29,17 @@ static void WTAlert(UIViewController *host, NSString *title, NSString *message) 
 
 void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSNumber *current,
                   NSNumber *defaultValue, void (^save)(NSNumber *value)) {
-    NSRange limits = WTMetricLimits(metric);
+    NSInteger minimum = WTMetricMinimum(metric);
+    NSInteger maximum = WTMetricMaximum(metric);
     NSString *fallback = defaultValue ? [NSString stringWithFormat:@"默认 %@ pt", defaultValue] : @"默认随键盘布局";
-    NSString *message = [NSString stringWithFormat:@"%@ · 范围 %lu–%lu pt", fallback, (unsigned long)limits.location,
-                         (unsigned long)NSMaxRange(limits)];
+    NSString *message = [NSString stringWithFormat:@"%@ · 范围 %ld 至 %ld pt", fallback, (long)minimum, (long)maximum];
     __weak UIViewController *weakHost = host;
-    WTInputAlert(host, title, message, (current ?: defaultValue).stringValue, UIKeyboardTypeNumberPad, ^(NSString *text) {
+    UIKeyboardType keyboard = minimum < 0 ? UIKeyboardTypeNumbersAndPunctuation : UIKeyboardTypeNumberPad;
+    WTInputAlert(host, title, message, (current ?: defaultValue).stringValue, keyboard, ^(NSString *text) {
         NSInteger value = 0;
         NSScanner *scanner = [NSScanner scannerWithString:text ?: @""];
         if ([scanner scanInteger:&value] && scanner.isAtEnd &&
-            value >= (NSInteger)limits.location && value <= (NSInteger)NSMaxRange(limits)) save(@(value));
+            value >= minimum && value <= maximum) save(@(value));
         else WTAlert(weakHost, @"数值超出范围", message);
     }, ^{ save(nil); });
 }
@@ -52,24 +53,48 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
 
 @implementation WTContentController
 
+- (BOOL)isSpace { return [self.page isEqual:@"space"]; }
+- (BOOL)isLogo { return [self.page isEqual:@"logo"]; }
+- (BOOL)isCaption { return self.isLogo || self.isSpace; }
+
 - (NSDictionary *)preferences {
     if (self.state) return WTReturnPreferences(self.values, self.state);
-    return self.values[WTLogoKey];
+    return self.values[self.isSpace ? WTSpaceKey : WTLogoKey];
+}
+
+- (NSString *)captionElement { return self.isSpace ? @"space" : @"brand"; }
+- (NSString *)captionIconSlot { return self.isSpace ? @"spaceContent" : @"brand"; }
+
+- (NSArray<NSString *> *)captionMetrics {
+    return @[@"iconSize", @"textSize", @"offsetX", @"offsetY", @"gap"];
+}
+
+- (BOOL)isCaptionColorSection:(NSInteger)section {
+    return (self.isLogo && section >= 2) || (self.isSpace && section >= 1);
+}
+
+- (BOOL)isCaptionDarkSection:(NSInteger)section {
+    return section == (self.isSpace ? 2 : 3);
 }
 
 - (NSArray<NSString *> *)rows {
-    if ([self.page isEqual:@"logo"]) return @[@"显示方式", @"文字内容", @"图标来源", @"图标大小", @"文字大小"];
+    if (self.isCaption)
+        return @[@"显示方式", @"文字内容", @"图标来源", @"图标大小", @"文字大小",
+                 @"横向位置", @"纵向位置", @"图文间距"];
     if ([self.page isEqual:@"glyphs"]) return @[@"字母键字号", @"数字和符号字号", @"上标字号"];
     return @[@"显示方式", @"文字内容", @"导入图标", @"字体", @"文字大小", @"图标大小"];
 }
 
 - (NSArray<NSString *> *)fontNames { return @[@"跟随键盘字体", @"输入法原字体", @"系统中等", @"系统圆体"]; }
 - (NSArray<NSString *> *)returnModes { return @[@"输入法默认", @"自定义文字", @"自定义图标"]; }
-- (NSArray<NSString *> *)logoModes { return @[@"图标", @"纯文字", @"图标加文字", @"隐藏"]; }
+- (NSArray<NSString *> *)captionModes {
+    return self.isSpace ? @[@"输入法默认", @"纯文字", @"图标加文字", @"纯图标"]
+                        : @[@"图标", @"纯文字", @"图标加文字", @"隐藏"];
+}
 
 - (BOOL)usesLogoText {
     NSInteger mode = [self.preferences[@"mode"] integerValue];
-    return [self.page isEqual:@"logo"] && (mode == 1 || mode == 2);
+    return self.isLogo && (mode == 1 || mode == 2);
 }
 
 - (NSArray<NSArray<NSString *> *> *)logoBackgroundRows {
@@ -78,6 +103,7 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
 }
 
 - (NSArray<NSArray<NSString *> *> *)logoColorRows {
+    if (self.isSpace) return @[@[@"spaceContent", @"tint", @"图标颜色"], @[@"spaceContent", @"textTint", @"文字颜色"]];
     NSMutableArray *rows = [NSMutableArray new];
     if ([self.preferences[@"mode"] integerValue] != 1) [rows addObject:@[@"brand", @"tint", @"图标颜色"]];
     if (self.usesLogoText) {
@@ -88,23 +114,26 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return [self.page isEqual:@"logo"] ? 4 : 1;
+    return self.isLogo ? 4 : self.isSpace ? 3 : 1;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if ([self.page isEqual:@"logo"] && section == 1)
         return self.usesLogoText && [self.preferences[@"background"] boolValue] ? self.logoBackgroundRows.count : 1;
-    if (section >= 2) return self.logoColorRows.count;
+    if ([self isCaptionColorSection:section]) return self.logoColorRows.count;
     return [self.page isEqual:@"return"] && !self.state ? WTReturnStates().count : self.rows.count;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return [self.page isEqual:@"logo"] ? @[@"内容", @"背景", @"浅色配色", @"深色配色"][section] : nil;
+    if (self.isLogo) return @[@"内容与位置", @"背景", @"浅色配色", @"深色配色"][section];
+    if (self.isSpace) return @[@"内容与位置", @"浅色配色", @"深色配色"][section];
+    return nil;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if ([self.page isEqual:@"logo"] && section == 0)
-        return @"文字会使用 Logo 右边的空位。再长的文字会缩小显示，避免盖住其他工具。";
+    if (self.isLogo && section == 0)
+        return @"文字会使用 Logo 右边的空位。位置以原按钮为起点，显示范围限于当前工具栏。";
+    if (self.isSpace && section == 0) return @"位置以空格键中心为起点，正值向右或向下。";
     return nil;
 }
 
@@ -117,11 +146,11 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
     NSInteger mode = [prefs[@"mode"] integerValue];
     if ([self.page isEqual:@"glyphs"]) return [self metricTitle:@"textSize"
         element:@[@"glyph.letter", @"glyph.symbol", @"glyph.hint"][row]];
-    if ([self.page isEqual:@"logo"]) {
-        if (row == 0) return self.logoModes[MIN(3, MAX(0, mode))];
+    if (self.isCaption) {
+        if (row == 0) return self.captionModes[MIN(3, MAX(0, mode))];
         if (row == 1) return prefs[@"text"];
-        if (row == 2) return self.values[WTIconAssets][@"brand"][@"name"] ?: @"原 Logo";
-        return [self metricTitle:row == 3 ? @"iconSize" : @"textSize" element:@"brand"];
+        if (row == 2) return self.values[WTIconAssets][self.captionIconSlot][@"name"] ?: (self.isLogo ? @"原 Logo" : @"未导入");
+        return [self metricTitle:self.captionMetrics[row - 3] element:self.captionElement];
     }
     if (row == 0) return self.returnModes[MIN(2, MAX(0, mode))];
     if (row == 1) return prefs[@"text"];
@@ -155,10 +184,10 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
                 cell.detailTextLabel.text = WTMetricSummary(self.values, @"logoText", row[0]);
             }
         }
-    } else if (index.section >= 2) {
+    } else if ([self isCaptionColorSection:index.section]) {
         NSArray *row = self.logoColorRows[index.row];
         cell.textLabel.text = row[2];
-        UIColor *color = WTElementColor(self.values, index.section == 3, row[0], row[1]);
+        UIColor *color = WTElementColor(self.values, [self isCaptionDarkSection:index.section], row[0], row[1]);
         cell.detailTextLabel.text = color ? [NSString stringWithFormat:@"%.0f%% 不透明度", CGColorGetAlpha(color.CGColor) * 100] : @"默认";
         if (color) {
             UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:18];
@@ -192,7 +221,7 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
         states[self.state] = prefs;
         next[WTReturnStatesKey] = states;
     } else {
-        next[WTLogoKey] = prefs;
+        next[self.isSpace ? WTSpaceKey : WTLogoKey] = prefs;
     }
 }
 
@@ -235,13 +264,14 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
 }
 
 - (void)chooseMode:(UITableViewCell *)source {
-    BOOL logo = [self.page isEqual:@"logo"];
-    NSArray *modes = logo ? self.logoModes : self.returnModes;
+    BOOL caption = self.isCaption;
+    NSArray *modes = caption ? self.captionModes : self.returnModes;
     [self choose:modes title:@"显示方式" source:source apply:^(NSInteger index) {
-        if ((index == 1 || (logo && index == 2)) && !WTValidCaption(self.preferences[@"text"])) {
+        if ((index == 1 || (caption && index == 2)) && !WTValidCaption(self.preferences[@"text"])) {
             [self editTextForMode:index];
-        } else if (!logo && index == WTReturnCustomImage &&
-                   !self.values[WTIconAssets][WTReturnIconSlot(self.values, self.state)]) {
+        } else if ((!caption && index == WTReturnCustomImage &&
+                    !self.values[WTIconAssets][WTReturnIconSlot(self.values, self.state)]) ||
+                   (self.isSpace && index == 3 && !self.values[WTIconAssets][self.captionIconSlot])) {
             [self importIcon];
         } else {
             [self editPreference:@"mode" value:@(index)];
@@ -260,11 +290,15 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
     NSMutableDictionary *next = [self.values mutableCopy];
     NSMutableDictionary *icons = [next[WTIconAssets] mutableCopy] ?: [NSMutableDictionary new];
     NSMutableDictionary *prefs = [self.preferences mutableCopy] ?: [NSMutableDictionary new];
-    NSString *slot = self.state ? [@"return." stringByAppendingString:self.state] : @"brand";
+    NSString *slot = self.state ? [@"return." stringByAppendingString:self.state] : self.captionIconSlot;
     icons[slot] = asset;
     next[WTIconAssets] = icons;
     if (self.state) prefs[@"mode"] = @(WTReturnCustomImage);
-    else if ([prefs[@"mode"] integerValue] == 3) prefs[@"mode"] = @0;
+    else if (self.isSpace) {
+        NSInteger mode = [prefs[@"mode"] integerValue];
+        if (asset && mode != 2) prefs[@"mode"] = @(mode == 1 ? 2 : 3);
+        if (!asset && (mode == 2 || mode == 3)) prefs[@"mode"] = @(mode == 2 ? 1 : 0);
+    } else if ([prefs[@"mode"] integerValue] == 3) prefs[@"mode"] = @0;
     [self putPreferences:prefs into:next];
     [self apply:next];
 }
@@ -303,9 +337,9 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
     [tableView deselectRowAtIndexPath:index animated:YES];
     UITableViewCell *cell = [tableView cellForRowAtIndexPath:index];
     NSInteger row = index.row;
-    if (index.section >= 2) {
+    if ([self isCaptionColorSection:index.section]) {
         NSArray *option = self.logoColorRows[row];
-        BOOL dark = index.section == 3;
+        BOOL dark = [self isCaptionDarkSection:index.section];
         NSString *key = WTElementColorKey(dark, option[0], option[1]);
         UIColor *color = WTElementColor(self.values, dark, option[0], option[1]);
         __weak WTContentController *weakSelf = self;
@@ -349,12 +383,15 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
         [self chooseMode:cell];
     } else if (row == 1) {
         NSInteger mode = [self.preferences[@"mode"] integerValue];
-        [self editTextForMode:!self.state && mode == 2 ? 2 : 1];
+        [self editTextForMode:self.isCaption && mode == 2 ? 2 : 1];
     } else if (row == 2) {
         if (self.state) [self importIcon];
-        else [self choose:@[@"使用原 Logo", @"从文件导入"] title:@"图标来源" source:cell apply:^(NSInteger choice) {
+        else [self choose:@[self.isSpace ? @"移除自定义图标" : @"使用原 Logo", @"从文件导入"]
+                    title:@"图标来源" source:cell apply:^(NSInteger choice) {
             if (choice == 0) [self saveIcon:nil]; else [self importIcon];
         }];
+    } else if (self.isCaption) {
+        [self editSize:self.captionMetrics[row - 3] element:self.captionElement title:self.rows[row]];
     } else if (self.state && row == 3) {
         [self choose:self.fontNames title:@"字体" source:cell
                apply:^(NSInteger choice) { [self editPreference:@"font" value:@(choice)]; }];
@@ -368,7 +405,7 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
 UITableViewController *WTContentSettingsController(NSString *page, NSDictionary *values, BOOL (^save)(NSDictionary *)) {
     WTContentController *controller = [[WTContentController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     controller.page = page;
-    controller.title = [page isEqual:@"return"] ? @"回车键" : [page isEqual:@"logo"] ? @"Logo" : @"键帽字号";
+    controller.title = @{@"return":@"回车键", @"logo":@"Logo", @"space":@"空格键内容", @"glyphs":@"键帽字号"}[page];
     controller.values = values;
     controller.save = save;
     return controller;

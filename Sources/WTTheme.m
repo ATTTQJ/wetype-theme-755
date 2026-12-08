@@ -11,7 +11,7 @@
 #define WT_APP_GROUP ""
 #endif
 
-NSString *const WTVersion = @"0.2.9";
+NSString *const WTVersion = @"0.3.0";
 NSString *const WTEnabled = @"enabled";
 NSString *const WTPalette = @"palette";
 NSString *const WTRadius = @"radius";
@@ -27,7 +27,11 @@ NSString *const WTReturnMode = @"returnMode";
 NSString *const WTReturnText = @"returnText";
 NSString *const WTReturnStatesKey = @"returnStates";
 NSString *const WTLogoKey = @"logoStyle";
-NSString *const WTCandidateVisible = @"candidateVisible";
+NSString *const WTCandidateBackgroundVisible = @"candidateVisible";
+NSString *const WTToolbarBackgroundVisible = @"toolbarBackgroundVisible";
+NSString *const WTSpaceKey = @"spaceStyle";
+NSString *const WTFontLibrary = @"fontLibrary";
+NSString *const WTAudioLibrary = @"audioLibrary";
 CFStringRef const WTReloadNotification = CFSTR("com.wetype-theme.appearance.reload." WT_APP_GROUP);
 
 NSString *const WTRevision = @"revision";
@@ -39,7 +43,7 @@ NSString *WTAcknowledgementName(NSString *revision) {
 
 NSDictionary *WTDefaults(void) {
     return @{WTEnabled:@NO, WTPalette:@(WTPaletteOriginal), WTRadius:@9, WTGap:@0, WTFont:@0, WTIcons:@0,
-             WTAutoReload:@YES, WTCustomColors:@{}, WTFontAsset:@{}, WTIconAssets:@{}, WTAudioAsset:@{}, WTReturnMode:@(WTReturnOriginal), WTReturnText:@"", @"elementMetrics":@{}, WTReturnStatesKey:@{}, WTLogoKey:@{}, WTCandidateVisible:@YES, @"colorHistory":@{}, @"favoriteColors":@[]};
+             WTAutoReload:@YES, WTCustomColors:@{}, WTFontAsset:@{}, WTIconAssets:@{}, WTAudioAsset:@{}, WTReturnMode:@(WTReturnOriginal), WTReturnText:@"", @"elementMetrics":@{}, WTReturnStatesKey:@{}, WTLogoKey:@{}, WTCandidateBackgroundVisible:@YES, WTToolbarBackgroundVisible:@YES, WTSpaceKey:@{}, WTFontLibrary:@[], WTAudioLibrary:@[], @"colorHistory":@{}, @"favoriteColors":@[]};
 }
 
 NSURL *WTContainerURL(void) {
@@ -86,7 +90,7 @@ NSDictionary *WTReadSettingsWithStatus(NSString **status) {
     if (status) *status = @"ok";
     NSMutableDictionary *valid = [WTDefaults() mutableCopy];
     NSDictionary *maximum = @{WTEnabled:@1, WTPalette:@(WTPaletteMatte), WTRadius:@14, WTGap:@3, WTFont:@2,
-                              WTIcons:@1, WTAutoReload:@1, WTLiveApply:@1, WTReturnMode:@(WTReturnCustomImage), WTCandidateVisible:@1};
+                              WTIcons:@1, WTAutoReload:@1, WTLiveApply:@1, WTReturnMode:@(WTReturnCustomImage), WTCandidateBackgroundVisible:@1, WTToolbarBackgroundVisible:@1};
     for (NSString *key in maximum) {
         NSNumber *number = saved[key];
         if ([number isKindOfClass:NSNumber.class] && isfinite(number.doubleValue) &&
@@ -94,10 +98,12 @@ NSDictionary *WTReadSettingsWithStatus(NSString **status) {
             valid[key] = number;
         }
     }
-    for (NSString *key in @[WTCustomColors, WTFontAsset, WTIconAssets, WTAudioAsset, @"elementMetrics", WTReturnStatesKey, WTLogoKey, @"colorHistory"]) {
+    for (NSString *key in @[WTCustomColors, WTFontAsset, WTIconAssets, WTAudioAsset, @"elementMetrics", WTReturnStatesKey, WTLogoKey, WTSpaceKey, @"colorHistory"]) {
         if ([saved[key] isKindOfClass:NSDictionary.class]) valid[key] = saved[key];
     }
-    if ([saved[@"favoriteColors"] isKindOfClass:NSArray.class]) valid[@"favoriteColors"] = saved[@"favoriteColors"];
+    for (NSString *key in @[@"favoriteColors", WTFontLibrary, WTAudioLibrary]) {
+        if ([saved[key] isKindOfClass:NSArray.class]) valid[key] = saved[key];
+    }
     NSString *returnText = saved[WTReturnText];
     if (WTValidCaption(returnText)) {
         valid[WTReturnText] = returnText;
@@ -150,15 +156,27 @@ UIColor *WTElementColor(NSDictionary *settings, BOOL dark, NSString *element, NS
     return element ? WTColorFromComponents(settings[WTCustomColors][WTElementColorKey(dark, element, role)]) : nil;
 }
 
-NSRange WTMetricLimits(NSString *metric) {
-    if ([metric isEqual:@"size"]) return NSMakeRange(16, 28);
-    if ([metric isEqual:@"iconSize"]) return NSMakeRange(8, 28);
-    if ([metric isEqual:@"textSize"]) return NSMakeRange(8, 26);
-    if ([metric isEqual:@"width"]) return NSMakeRange(100, 600);
-    if ([metric isEqual:@"height"]) return NSMakeRange(20, 44);
-    if ([metric isEqual:@"backgroundWidth"]) return NSMakeRange(12, 308);
-    if ([metric isEqual:@"backgroundHeight"]) return NSMakeRange(12, 52);
-    return NSMakeRange(0, 32);
+NSInteger WTMetricMinimum(NSString *metric) {
+    if ([metric isEqual:@"offsetX"]) return -180;
+    if ([metric isEqual:@"offsetY"]) return -30;
+    if ([metric isEqual:@"size"]) return 16;
+    if ([metric isEqual:@"iconSize"] || [metric isEqual:@"textSize"]) return 8;
+    if ([metric isEqual:@"width"]) return 100;
+    if ([metric isEqual:@"height"]) return 20;
+    if ([metric hasPrefix:@"background"]) return 12;
+    return 0;
+}
+
+NSInteger WTMetricMaximum(NSString *metric) {
+    if ([metric isEqual:@"offsetX"]) return 180;
+    if ([metric isEqual:@"offsetY"] || [metric isEqual:@"gap"]) return 30;
+    if ([metric isEqual:@"size"]) return 44;
+    if ([metric isEqual:@"iconSize"]) return 36;
+    if ([metric isEqual:@"textSize"]) return 34;
+    if ([metric isEqual:@"width"]) return 700;
+    if ([metric isEqual:@"height"] || [metric isEqual:@"backgroundHeight"]) return 64;
+    if ([metric isEqual:@"backgroundWidth"]) return 320;
+    return 32;
 }
 
 NSNumber *WTElementMetric(NSDictionary *settings, NSString *element, NSString *metric) {
@@ -166,8 +184,7 @@ NSNumber *WTElementMetric(NSDictionary *settings, NSString *element, NSString *m
     id number = settings[@"elementMetrics"][key];
     if (![number isKindOfClass:NSNumber.class]) return nil;
     double value = [number doubleValue];
-    NSRange limits = WTMetricLimits(metric);
-    return isfinite(value) && value >= limits.location && value <= NSMaxRange(limits) ? number : nil;
+    return isfinite(value) && value >= WTMetricMinimum(metric) && value <= WTMetricMaximum(metric) ? number : nil;
 }
 
 BOOL WTValidCaption(id text) {

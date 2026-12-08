@@ -18,7 +18,7 @@
     [super viewWillAppear:animated];
     if (!self.element) {
         if (self.isToolbar) {
-            NSArray *fixed = @[@[@"brand", @"Logo"], @[@"toolbarAll", @"全部工具底板"],
+            NSArray *fixed = @[@[@"toolbarVisible", @"显示工具栏底板"], @[@"brand", @"Logo"], @[@"toolbarAll", @"全部工具底板"],
                                @[@"voice", @"语音"], @[@"clipboard", @"剪贴板"]];
             self.options = [fixed arrayByAddingObjectsFromArray:WTObservedToolbarTools()];
         } else if (self.isCandidate) {
@@ -53,7 +53,7 @@
         return [shape arrayByAddingObject:@[@"icon", @"图标与大小"]];
     }
     if (self.isCandidateBar)
-        return @[@[@"visible", @"显示候选栏"], @[@"textSize", @"候选字号"], @[@"width", @"背景宽度"],
+        return @[@[@"visible", @"显示候选栏背景"], @[@"textSize", @"候选字号"], @[@"width", @"背景宽度"],
                  @[@"height", @"背景高度"], @[@"radius", @"背景圆角"]];
     return @[@[@"radius", @"圆角"]];
 }
@@ -96,13 +96,22 @@
     cell.textLabel.adjustsFontForContentSizeCategory = YES;
     cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
     if (!self.element) {
-        cell.textLabel.text = self.options[index.row][1];
+        NSArray *option = self.options[index.row];
+        cell.textLabel.text = option[1];
+        if ([option[0] isEqual:@"toolbarVisible"]) {
+            UISwitch *toggle = [UISwitch new];
+            toggle.on = [self.values[WTToolbarBackgroundVisible] boolValue];
+            toggle.accessibilityLabel = cell.textLabel.text;
+            [toggle addTarget:self action:@selector(toggleToolbar:) forControlEvents:UIControlEventValueChanged];
+            cell.accessoryView = toggle;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        }
     } else if (measure) {
         NSArray *row = self.metricRows[index.row];
         cell.textLabel.text = row[1];
         if ([row[0] isEqual:@"visible"]) {
             UISwitch *toggle = [UISwitch new];
-            toggle.on = [self.values[WTCandidateVisible] boolValue];
+            toggle.on = [self.values[WTCandidateBackgroundVisible] boolValue];
             toggle.accessibilityLabel = cell.textLabel.text;
             [toggle addTarget:self action:@selector(toggleCandidate:) forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = toggle;
@@ -139,11 +148,19 @@
     return YES;
 }
 
-- (void)toggleCandidate:(UISwitch *)toggle {
+- (void)updateSwitch:(UISwitch *)toggle key:(NSString *)key {
     NSMutableDictionary *next = [self.values mutableCopy];
-    next[WTCandidateVisible] = @(toggle.on);
+    next[key] = @(toggle.on);
     if (self.save(next)) self.values = next;
-    else toggle.on = [self.values[WTCandidateVisible] boolValue];
+    else toggle.on = [self.values[key] boolValue];
+}
+
+- (void)toggleCandidate:(UISwitch *)toggle {
+    [self updateSwitch:toggle key:WTCandidateBackgroundVisible];
+}
+
+- (void)toggleToolbar:(UISwitch *)toggle {
+    [self updateSwitch:toggle key:WTToolbarBackgroundVisible];
 }
 
 - (void)editMetric:(NSString *)metric title:(NSString *)title {
@@ -178,6 +195,7 @@
     UIViewController *detail = nil;
     if (!self.element) {
         NSArray *row = self.options[index.row];
+        if ([row[0] isEqual:@"toolbarVisible"]) return;
         if ([row[0] isEqual:@"brand"]) detail = WTContentSettingsController(@"logo", self.values, save);
         else if ([row[0] isEqual:@"candidateExpand"]) detail = WTDetailsController(row[0], self.values, save);
         else detail = WTElementDetailController(self.category, row[0], row[1], self.values, save);

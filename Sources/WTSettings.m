@@ -2,7 +2,6 @@
 #import <math.h>
 #import <notify.h>
 #import <objc/runtime.h>
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 @interface WTSettingsNavigationController : UINavigationController <UINavigationControllerDelegate, UITextFieldDelegate>
 @property(nonatomic, strong) UITextField *previewField;
@@ -144,10 +143,9 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
     WTSettingsSectionCount,
 };
 
-@interface WTSettingsController : UITableViewController <UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate>
+@interface WTSettingsController : UITableViewController <UIAdaptivePresentationControllerDelegate>
 @property(nonatomic, strong) NSMutableDictionary *values;
 @property(nonatomic, weak) UIButton *entryButton;
-@property(nonatomic, weak) UIDocumentPickerViewController *audioPicker;
 @property(nonatomic, copy) NSString *reloadMessage;
 @property(nonatomic) int acknowledgementToken;
 @property(nonatomic, copy) NSString *waitingRevision;
@@ -195,7 +193,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return WTSettingsSectionCount; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@4, @8, @2, @1, @5, @1][section] integerValue];
+    return [@[@4, @9, @2, @1, @5, @1][section] integerValue];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -287,7 +285,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
         ]];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
     } else if (path.section == WTSettingsSectionKeys) {
-        cell.textLabel.text = @[@"键盘字体", @"键帽字号", @"回车键", @"图标预设", @"键帽图标", @"功能键配色"][path.row - 2];
+        cell.textLabel.text = @[@"键盘字体", @"键帽字号", @"回车键", @"图标预设", @"键帽图标", @"功能键配色", @"空格键内容"][path.row - 2];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         if (path.row == 2) cell.detailTextLabel.text = self.values[WTFontAsset][@"name"] ?:
             [self optionsForKey:WTFont][[self.values[WTFont] integerValue]];
@@ -455,59 +453,6 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
     [self setValue:@(roundf(sender.value)) forThemeKey:sender.tag == 0 ? WTRadius : WTGap];
 }
 
-- (void)pickFont {
-    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-                                               initForOpeningContentTypes:@[UTTypeFont] asCopy:YES];
-    picker.delegate = self;
-    [self presentViewController:picker animated:YES completion:nil];
-}
-
-- (void)showClickSoundOptionsFrom:(UITableViewCell *)cell {
-    UIAlertController *options = [UIAlertController alertControllerWithTitle:@"按键音"
-        message:@"使用键盘时，请打开微信输入法的按键音和 iOS 的「允许完全访问」。"
-        preferredStyle:UIAlertControllerStyleActionSheet];
-    [options addAction:[UIAlertAction actionWithTitle:@"从文件导入" style:UIAlertActionStyleDefault
-        handler:^(__unused UIAlertAction *action) {
-            UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-                initForOpeningContentTypes:@[UTTypeAudio] asCopy:YES];
-            picker.delegate = self;
-            self.audioPicker = picker;
-            [self presentViewController:picker animated:YES completion:nil];
-        }]];
-    NSDictionary *asset = self.values[WTAudioAsset];
-    if (asset.count) {
-        [options addAction:[UIAlertAction actionWithTitle:@"试听当前音效" style:UIAlertActionStyleDefault
-            handler:^(__unused UIAlertAction *action) {
-                if (!WTPreviewClickSound(asset)) [self showError:@"音效播放失败" error:nil];
-            }]];
-        [options addAction:[UIAlertAction actionWithTitle:@"恢复输入法原声" style:UIAlertActionStyleDefault
-            handler:^(__unused UIAlertAction *action) {
-                NSMutableDictionary *next = [self.values mutableCopy];
-                next[WTAudioAsset] = @{};
-                if ([self save:next]) WTPrepareClickSound(nil);
-                else [self showError:@"音效保存失败" error:nil];
-            }]];
-    }
-    [options addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    options.popoverPresentationController.sourceView = cell;
-    options.popoverPresentationController.sourceRect = cell.bounds;
-    [self presentViewController:options animated:YES completion:nil];
-}
-
-- (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    if (urls.count != 1) return;
-    BOOL sound = picker == self.audioPicker;
-    NSError *error = nil;
-    NSDictionary *asset = WTImportThemeAsset(urls.firstObject, sound ? WTAssetAudio : WTAssetFont, &error);
-    if (!asset) {
-        [self showError:sound ? @"音效导入失败" : @"字体导入失败" error:error];
-        return;
-    }
-    NSMutableDictionary *next = [self.values mutableCopy];
-    next[sound ? WTAudioAsset : WTFontAsset] = asset;
-    if (![self save:next]) [self showError:sound ? @"音效保存失败" : @"字体保存失败" error:nil];
-}
-
 - (void)choosePreset:(NSString *)key from:(UITableViewCell *)cell {
     UIAlertController *picker = [UIAlertController alertControllerWithTitle:cell.textLabel.text message:nil
                                                      preferredStyle:UIAlertControllerStyleActionSheet];
@@ -517,10 +462,6 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
         NSUInteger index = palette ? (row + WTPaletteOriginal) % options.count : row;
         [picker addAction:[UIAlertAction actionWithTitle:options[index] style:UIAlertActionStyleDefault
              handler:^(__unused UIAlertAction *action) { [self setValue:@(index) forThemeKey:key]; }]];
-    }
-    if ([key isEqualToString:WTFont]) {
-        [picker addAction:[UIAlertAction actionWithTitle:@"从文件导入 TTF / OTF" style:UIAlertActionStyleDefault
-              handler:^(__unused UIAlertAction *action) { [self pickFont]; }]];
     }
     [picker addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     picker.popoverPresentationController.sourceView = cell;
@@ -564,6 +505,8 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
         NSMutableDictionary *defaults = [WTDefaults() mutableCopy];
         defaults[@"favoriteColors"] = self.values[@"favoriteColors"] ?: @[];
         defaults[@"colorHistory"] = self.values[@"colorHistory"] ?: @{};
+        defaults[WTFontLibrary] = WTAssetLibrary(self.values, WTAssetFont);
+        defaults[WTAudioLibrary] = WTAssetLibrary(self.values, WTAssetAudio);
         if (![self save:defaults]) [self showError:@"恢复失败" error:nil];
     } else if (path.section == WTSettingsSectionReload && path.row == 1) {
         [self persist:self.values requestReload:YES];
@@ -573,17 +516,18 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
         if (path.row == 3) detail = WTColorController(@"颜色收藏", nil, nil, self.values, save);
     } else if (path.section == WTSettingsSectionKeys) {
         switch (path.row) {
-            case 2: [self choosePreset:WTFont from:cell]; break;
+            case 2: detail = WTAssetSettingsController(WTAssetFont, self.values, save); break;
             case 3: detail = WTContentSettingsController(@"glyphs", self.values, save); break;
             case 4: detail = WTContentSettingsController(@"return", self.values, save); break;
             case 5: [self choosePreset:WTIcons from:cell]; break;
             case 6: detail = WTDetailsController(@"keys", self.values, save); break;
             case 7: detail = WTElementSettingsController(@"keys", self.values, save); break;
+            case 8: detail = WTContentSettingsController(@"space", self.values, save); break;
         }
     } else if (path.section == WTSettingsSectionBars) {
         detail = WTElementSettingsController(path.row == 0 ? @"toolbar" : @"candidate", self.values, save);
     } else if (path.section == WTSettingsSectionSound) {
-        [self showClickSoundOptionsFrom:cell];
+        detail = WTAssetSettingsController(WTAssetAudio, self.values, save);
     }
     if (detail) [self.navigationController pushViewController:detail animated:YES];
 }

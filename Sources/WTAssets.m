@@ -33,6 +33,24 @@ NSURL *WTAssetURL(id asset) {
     return [WTAssetDirectory() URLByAppendingPathComponent:filename isDirectory:NO];
 }
 
+NSArray<NSDictionary *> *WTAssetLibrary(NSDictionary *settings, WTAssetKind kind) {
+    BOOL sound = kind == WTAssetAudio;
+    id saved = settings[sound ? WTAudioLibrary : WTFontLibrary];
+    id active = settings[sound ? WTAudioAsset : WTFontAsset];
+    NSMutableArray<NSDictionary *> *assets = [NSMutableArray new];
+    NSMutableSet<NSString *> *files = [NSMutableSet new];
+    NSArray *entries = [saved isKindOfClass:NSArray.class] ? saved : @[];
+    if (active && WTAssetURL(active)) entries = [entries arrayByAddingObject:active];
+    for (id asset in entries) {
+        NSURL *url = WTAssetURL(asset);
+        if (url && ![files containsObject:url.lastPathComponent]) {
+            [files addObject:url.lastPathComponent];
+            [assets addObject:asset];
+        }
+    }
+    return assets;
+}
+
 static NSString *WTPostScriptName(NSData *data) {
     if (!data.length) return nil;
     CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);

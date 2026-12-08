@@ -37,7 +37,8 @@ FOUNDATION_EXPORT UIFont *WTFontWithChoice(UIFont *font, NSInteger choice);
 FOUNDATION_EXPORT UIColor *WTThemeColor(NSDictionary *settings, BOOL dark, NSString *role);
 FOUNDATION_EXPORT UIColor *WTElementColor(NSDictionary *settings, BOOL dark, NSString *element, NSString *role);
 FOUNDATION_EXPORT NSNumber *WTElementMetric(NSDictionary *settings, NSString *element, NSString *metric);
-FOUNDATION_EXPORT NSRange WTMetricLimits(NSString *metric);
+FOUNDATION_EXPORT NSInteger WTMetricMinimum(NSString *metric);
+FOUNDATION_EXPORT NSInteger WTMetricMaximum(NSString *metric);
 FOUNDATION_EXPORT NSNumber *WTDefaultMetric(NSString *element, NSString *metric);
 FOUNDATION_EXPORT NSString *WTMetricSummary(NSDictionary *settings, NSString *element, NSString *metric);
 FOUNDATION_EXPORT void WTObserveAppearance(NSString *element, NSDictionary<NSString *, NSNumber *> *metrics, NSString *title);
@@ -53,7 +54,11 @@ FOUNDATION_EXPORT NSDictionary *WTReturnPreferences(NSDictionary *settings, NSSt
 FOUNDATION_EXPORT NSString *WTReturnIconSlot(NSDictionary *settings, NSString *state);
 FOUNDATION_EXPORT NSString *const WTReturnStatesKey;
 FOUNDATION_EXPORT NSString *const WTLogoKey;
-FOUNDATION_EXPORT NSString *const WTCandidateVisible;
+FOUNDATION_EXPORT NSString *const WTCandidateBackgroundVisible;
+FOUNDATION_EXPORT NSString *const WTToolbarBackgroundVisible;
+FOUNDATION_EXPORT NSString *const WTSpaceKey;
+FOUNDATION_EXPORT NSString *const WTFontLibrary;
+FOUNDATION_EXPORT NSString *const WTAudioLibrary;
 FOUNDATION_EXPORT void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSNumber *current,
                                    NSNumber *defaultValue, void (^save)(NSNumber *value));
 FOUNDATION_EXPORT UITableViewController *WTContentSettingsController(NSString *page, NSDictionary *values,
@@ -67,6 +72,9 @@ FOUNDATION_EXPORT UIImage *WTThemeImage(NSDictionary *settings, NSString *slot);
 typedef NS_ENUM(NSInteger, WTAssetKind) { WTAssetIcon, WTAssetFont, WTAssetAudio };
 FOUNDATION_EXPORT NSDictionary *WTImportThemeAsset(NSURL *source, WTAssetKind kind, NSError **error);
 FOUNDATION_EXPORT NSURL *WTAssetURL(id asset);
+FOUNDATION_EXPORT NSArray<NSDictionary *> *WTAssetLibrary(NSDictionary *settings, WTAssetKind kind);
+FOUNDATION_EXPORT UITableViewController *WTAssetSettingsController(WTAssetKind kind, NSDictionary *settings,
+    BOOL (^save)(NSDictionary *values));
 FOUNDATION_EXPORT BOOL WTPreviewClickSound(NSDictionary *asset);
 FOUNDATION_EXPORT void WTPrepareClickSound(NSDictionary *asset);
 FOUNDATION_EXPORT void WTInstallClickSound(void);
