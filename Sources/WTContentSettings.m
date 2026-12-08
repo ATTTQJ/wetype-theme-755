@@ -28,12 +28,13 @@ static void WTAlert(UIViewController *host, NSString *title, NSString *message) 
 }
 
 void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSNumber *current,
-                  void (^save)(NSNumber *value)) {
+                  NSNumber *defaultValue, void (^save)(NSNumber *value)) {
     NSRange limits = WTMetricLimits(metric);
-    NSString *message = [NSString stringWithFormat:@"%lu–%lu pt", (unsigned long)limits.location,
+    NSString *fallback = defaultValue ? [NSString stringWithFormat:@"默认 %@ pt", defaultValue] : @"默认随键盘布局";
+    NSString *message = [NSString stringWithFormat:@"%@ · 范围 %lu–%lu pt", fallback, (unsigned long)limits.location,
                          (unsigned long)NSMaxRange(limits)];
     __weak UIViewController *weakHost = host;
-    WTInputAlert(host, title, message, current.stringValue, UIKeyboardTypeNumberPad, ^(NSString *text) {
+    WTInputAlert(host, title, message, (current ?: defaultValue).stringValue, UIKeyboardTypeNumberPad, ^(NSString *text) {
         NSInteger value = 0;
         NSScanner *scanner = [NSScanner scannerWithString:text ?: @""];
         if ([scanner scanInteger:&value] && scanner.isAtEnd &&
@@ -66,18 +67,49 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
 - (NSArray<NSString *> *)returnModes { return @[@"输入法默认", @"自定义文字", @"自定义图标"]; }
 - (NSArray<NSString *> *)logoModes { return @[@"图标", @"纯文字", @"图标加文字", @"隐藏"]; }
 
+- (BOOL)usesLogoText {
+    NSInteger mode = [self.preferences[@"mode"] integerValue];
+    return [self.page isEqual:@"logo"] && (mode == 1 || mode == 2);
+}
+
+- (NSArray<NSArray<NSString *> *> *)logoBackgroundRows {
+    return @[@[@"background", @"显示背景框"], @[@"backgroundWidth", @"背景宽度"],
+             @[@"backgroundHeight", @"背景高度"], @[@"radius", @"背景圆角"]];
+}
+
+- (NSArray<NSArray<NSString *> *> *)logoColorRows {
+    NSMutableArray *rows = [NSMutableArray new];
+    if ([self.preferences[@"mode"] integerValue] != 1) [rows addObject:@[@"brand", @"tint", @"图标颜色"]];
+    if (self.usesLogoText) {
+        [rows addObject:@[@"brand", @"textTint", @"文字颜色"]];
+        if ([self.preferences[@"background"] boolValue]) [rows addObject:@[@"logoText", @"fill", @"背景颜色"]];
+    }
+    return rows;
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return [self.page isEqual:@"logo"] ? 4 : 1;
+}
+
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if ([self.page isEqual:@"logo"] && section == 1)
+        return self.usesLogoText && [self.preferences[@"background"] boolValue] ? self.logoBackgroundRows.count : 1;
+    if (section >= 2) return self.logoColorRows.count;
     return [self.page isEqual:@"return"] && !self.state ? WTReturnStates().count : self.rows.count;
 }
 
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return [self.page isEqual:@"logo"] ? @[@"内容", @"背景", @"浅色配色", @"深色配色"][section] : nil;
+}
+
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if ([self.page isEqual:@"logo"]) return @"图标可在「分项外观 → 工具栏底板 → Logo」改色。图标加文字时，文字排在图标下方。";
+    if ([self.page isEqual:@"logo"] && section == 0)
+        return @"文字会使用 Logo 右边的空位。再长的文字会缩小显示，避免盖住其他工具。";
     return nil;
 }
 
 - (NSString *)metricTitle:(NSString *)metric element:(NSString *)element {
-    NSNumber *value = WTElementMetric(self.values, element, metric);
-    return value ? [NSString stringWithFormat:@"%@ pt", value] : @"默认";
+    return WTMetricSummary(self.values, element, metric);
 }
 
 - (NSString *)descriptionForRow:(NSInteger)row {
@@ -106,7 +138,34 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     cell.textLabel.adjustsFontForContentSizeCategory = YES;
     cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
-    if ([self.page isEqual:@"return"] && !self.state) {
+    if ([self.page isEqual:@"logo"] && index.section == 1) {
+        if (!self.usesLogoText) {
+            cell.textLabel.text = @"图标底板";
+        } else {
+            NSArray *row = self.logoBackgroundRows[index.row];
+            cell.textLabel.text = row[1];
+            if (index.row == 0) {
+                UISwitch *toggle = [UISwitch new];
+                toggle.on = [self.preferences[@"background"] boolValue];
+                toggle.accessibilityLabel = cell.textLabel.text;
+                [toggle addTarget:self action:@selector(toggleLogoBackground:) forControlEvents:UIControlEventValueChanged];
+                cell.accessoryView = toggle;
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            } else {
+                cell.detailTextLabel.text = WTMetricSummary(self.values, @"logoText", row[0]);
+            }
+        }
+    } else if (index.section >= 2) {
+        NSArray *row = self.logoColorRows[index.row];
+        cell.textLabel.text = row[2];
+        UIColor *color = WTElementColor(self.values, index.section == 3, row[0], row[1]);
+        cell.detailTextLabel.text = color ? [NSString stringWithFormat:@"%.0f%% 不透明度", CGColorGetAlpha(color.CGColor) * 100] : @"默认";
+        if (color) {
+            UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:18];
+            cell.imageView.image = [[UIImage systemImageNamed:@"circle.fill" withConfiguration:config]
+                imageWithTintColor:color renderingMode:UIImageRenderingModeAlwaysOriginal];
+        }
+    } else if ([self.page isEqual:@"return"] && !self.state) {
         NSArray *action = WTReturnStates()[index.row];
         NSDictionary *prefs = WTReturnPreferences(self.values, action[0]);
         NSInteger mode = [prefs[@"mode"] integerValue];
@@ -218,8 +277,20 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
     else WTAlert(self, @"图标导入失败", error.localizedDescription);
 }
 
+- (void)toggleLogoBackground:(UISwitch *)toggle {
+    [self editPreference:@"background" value:@(toggle.on)];
+    toggle.on = [self.preferences[@"background"] boolValue];
+}
+
+- (BOOL)saveChild:(NSDictionary *)next {
+    if (!self.save(next)) return NO;
+    self.values = next;
+    [self.tableView reloadData];
+    return YES;
+}
+
 - (void)editSize:(NSString *)metric element:(NSString *)element title:(NSString *)title {
-    WTEditMetric(self, title, metric, WTElementMetric(self.values, element, metric), ^(NSNumber *value) {
+    WTEditMetric(self, title, metric, WTElementMetric(self.values, element, metric), WTDefaultMetric(element, metric), ^(NSNumber *value) {
         NSMutableDictionary *next = [self.values mutableCopy];
         NSMutableDictionary *metrics = [next[@"elementMetrics"] mutableCopy] ?: [NSMutableDictionary new];
         metrics[[NSString stringWithFormat:@"%@.%@", element, metric]] = value;
@@ -232,6 +303,27 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
     [tableView deselectRowAtIndexPath:index animated:YES];
     UITableViewCell *cell = [tableView cellForRowAtIndexPath:index];
     NSInteger row = index.row;
+    if (index.section >= 2) {
+        NSArray *option = self.logoColorRows[row];
+        BOOL dark = index.section == 3;
+        NSString *key = WTElementColorKey(dark, option[0], option[1]);
+        UIColor *color = WTElementColor(self.values, dark, option[0], option[1]);
+        __weak WTContentController *weakSelf = self;
+        [self.navigationController pushViewController:WTColorController(option[2], key, color, self.values,
+            ^BOOL(NSDictionary *next) { return [weakSelf saveChild:next]; }) animated:YES];
+        return;
+    }
+    if ([self.page isEqual:@"logo"] && index.section == 1) {
+        if (!self.usesLogoText) {
+            __weak WTContentController *weakSelf = self;
+            [self.navigationController pushViewController:WTElementDetailController(@"toolbar", @"brand", @"图标底板", self.values,
+                ^BOOL(NSDictionary *next) { return [weakSelf saveChild:next]; }) animated:YES];
+        } else if (row > 0) {
+            NSArray *option = self.logoBackgroundRows[row];
+            [self editSize:option[0] element:@"logoText" title:option[1]];
+        }
+        return;
+    }
     if ([self.page isEqual:@"return"] && !self.state) {
         NSArray *action = WTReturnStates()[row];
         WTContentController *child = [[WTContentController alloc] initWithStyle:UITableViewStyleInsetGrouped];

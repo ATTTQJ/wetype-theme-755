@@ -1,81 +1,103 @@
 #import "WTTheme.h"
 
-@interface WTElementController : UITableViewController <UIColorPickerViewControllerDelegate>
+@interface WTElementController : UITableViewController
 @property(nonatomic, copy) NSDictionary *values;
 @property(nonatomic, copy) BOOL (^save)(NSDictionary *);
 @property(nonatomic, copy) NSString *element;
-@property(nonatomic) NSInteger group;
-@property(nonatomic, copy) NSString *colorKey;
+@property(nonatomic, copy) NSString *category;
+@property(nonatomic, copy) NSArray<NSArray<NSString *> *> *options;
 @end
 
 @implementation WTElementController
 
-- (NSArray<NSArray<NSString *> *> *)elements:(NSInteger)section {
-    switch (section) {
-        case 0: return @[@[@"shift", @"大小写"], @[@"numbers", @"数字与符号入口"], @[@"emoji", @"表情"],
-                         @[@"comma", @"逗号"], @[@"at", @"@"], @[@"language", @"中英切换"],
-                         @[@"delete", @"删除"], @[@"return", @"回车与换行"], @[@"switch", @"键盘内切换"],
-                         @[@"symbols", @"符号入口"], @[@"back", @"返回"], @[@"letters", @"返回字母"],
-                         @[@"space", @"空格"]];
-        case 1: return @[@[@"brand", @"Logo"], @[@"voice", @"语音"], @[@"clipboard", @"剪贴板"]];
-        default: return @[@[@"candidateBar", @"候选栏"], @[@"candidateFocus", @"选中候选框"]];
+- (BOOL)isToolbar { return [self.category isEqual:@"toolbar"]; }
+- (BOOL)isCandidate { return [self.category isEqual:@"candidate"]; }
+- (BOOL)isCandidateBar { return [self.element isEqual:@"candidateBar"]; }
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    if (!self.element) {
+        if (self.isToolbar) {
+            NSArray *fixed = @[@[@"brand", @"Logo"], @[@"toolbarAll", @"全部工具底板"],
+                               @[@"voice", @"语音"], @[@"clipboard", @"剪贴板"]];
+            self.options = [fixed arrayByAddingObjectsFromArray:WTObservedToolbarTools()];
+        } else if (self.isCandidate) {
+            self.options = @[@[@"candidateBar", @"候选栏与文字"], @[@"candidateFocus", @"选中候选框"],
+                             @[@"candidateExpand", @"展开箭头"]];
+        } else {
+            self.options = @[@[@"shift", @"大小写"], @[@"numbers", @"数字与符号入口"], @[@"emoji", @"表情"],
+                             @[@"comma", @"逗号"], @[@"at", @"@"], @[@"language", @"中英切换"],
+                             @[@"delete", @"删除"], @[@"return", @"回车与换行"], @[@"switch", @"键盘内切换"],
+                             @[@"symbols", @"符号入口"], @[@"back", @"返回"], @[@"letters", @"返回字母"],
+                             @[@"space", @"空格"]];
+        }
     }
+    [self.tableView reloadData];
 }
 
 - (NSArray<NSArray<NSString *> *> *)colorRows {
-    if (self.group == 0)
+    if ([self.category isEqual:@"keys"])
         return @[@[@"fill", @"底色"], @[@"pressed", @"按下底色"], @[@"tint", @"图标与文字"]];
     if ([self.element isEqual:@"candidateFocus"])
         return @[@[@"fill", @"选中框底色"], @[@"tint", @"选中文字"]];
-    if ([self.element isEqual:@"brand"])
-        return @[@[@"fill", @"底板颜色"], @[@"tint", @"Logo 图标颜色"]];
+    if (self.isCandidateBar)
+        return @[@[@"fill", @"候选栏背景"], @[@"tint", @"候选字颜色"]];
     return @[@[@"fill", @"底板颜色"]];
 }
 
 - (NSArray<NSArray<NSString *> *> *)metricRows {
-    if (self.group == 1) return @[@[@"size", @"底板大小"], @[@"radius", @"底板圆角"]];
-    if ([self.element isEqual:@"candidateBar"])
-        return @[@[@"visible", @"显示候选栏"], @[@"width", @"宽度"], @[@"height", @"高度"], @[@"radius", @"圆角"]];
+    if (self.isToolbar) {
+        NSArray *shape = @[@[@"backgroundWidth", @"底板宽度"], @[@"backgroundHeight", @"底板高度"],
+                           @[@"radius", @"底板圆角"]];
+        if ([self.element isEqual:@"toolbarAll"] || [self.element isEqual:@"brand"]) return shape;
+        return [shape arrayByAddingObject:@[@"icon", @"图标与大小"]];
+    }
+    if (self.isCandidateBar)
+        return @[@[@"visible", @"显示候选栏"], @[@"textSize", @"候选字号"], @[@"width", @"背景宽度"],
+                 @[@"height", @"背景高度"], @[@"radius", @"背景圆角"]];
     return @[@[@"radius", @"圆角"]];
 }
 
-- (BOOL)isCandidateBar {
-    return [self.element isEqual:@"candidateBar"];
-}
-
-- (NSInteger)metricSection {
-    return self.isCandidateBar ? 0 : 2;
-}
-
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return self.element && self.group == 0 ? 2 : 3;
+    if (!self.element) return 1;
+    return [self.category isEqual:@"keys"] ? 2 : 3;
+}
+
+- (BOOL)isDarkSection:(NSInteger)section {
+    return section == ([self.category isEqual:@"keys"] ? 1 : 2);
+}
+
+- (BOOL)isMetricSection:(NSInteger)section {
+    return section == 0 && ![self.category isEqual:@"keys"];
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (!self.element) return [self elements:section].count;
-    return section == self.metricSection ? self.metricRows.count : self.colorRows.count;
+    if (!self.element) return self.options.count;
+    return [self isMetricSection:section] ? self.metricRows.count : self.colorRows.count;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    if (self.isCandidateBar) return @[@"显示与形状", @"浅色", @"深色"][section];
-    return self.element ? @[@"浅色", @"深色", @"形状"][section] : @[@"功能键", @"工具栏底板", @"候选栏"][section];
+    if (!self.element) return nil;
+    if ([self isMetricSection:section]) return self.isCandidateBar ? @"显示、字号与背景" : @"外观";
+    return [self isDarkSection:section] ? @"深色配色" : @"浅色配色";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (self.isCandidateBar && section == self.metricSection)
-        return @"关闭后仍保留候选栏与选中候选框的样式。宽高以键盘预留的空间为上限。";
-    if (!self.element && section == 2) return @"展开按钮的图片在「自定义图标」中更换。";
+    if (self.isToolbar && !self.element) return @"在键盘里打开工具栏后，已出现的工具会列在这里。重新打开本页可刷新列表。";
+    if (self.isCandidateBar && [self isMetricSection:section]) return @"背景尺寸以键盘预留空间为上限。";
     return nil;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)index {
-    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    BOOL measure = self.element && [self isMetricSection:index.section];
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:measure ? UITableViewCellStyleSubtitle :
+                             UITableViewCellStyleValue1 reuseIdentifier:nil];
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     cell.textLabel.adjustsFontForContentSizeCategory = YES;
     cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
     if (!self.element) {
-        cell.textLabel.text = [self elements:index.section][index.row][1];
-    } else if (index.section == self.metricSection) {
+        cell.textLabel.text = self.options[index.row][1];
+    } else if (measure) {
         NSArray *row = self.metricRows[index.row];
         cell.textLabel.text = row[1];
         if ([row[0] isEqual:@"visible"]) {
@@ -85,17 +107,21 @@
             [toggle addTarget:self action:@selector(toggleCandidate:) forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = toggle;
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        } else if ([row[0] isEqual:@"icon"]) {
+            cell.detailTextLabel.text = WTMetricSummary(self.values, self.element, @"iconSize");
         } else {
-            NSNumber *value = WTElementMetric(self.values, self.element, row[0]);
-            cell.detailTextLabel.text = value ? [NSString stringWithFormat:@"%@ pt", value] : @"默认";
+            cell.detailTextLabel.text = WTMetricSummary(self.values, self.element, row[0]);
         }
     } else {
         NSArray *row = self.colorRows[index.row];
-        UIColor *color = WTElementColor(self.values, index.section == (self.isCandidateBar ? 2 : 1), self.element, row[0]);
+        BOOL dark = [self isDarkSection:index.section];
+        UIColor *color = WTElementColor(self.values, dark, self.element, row[0]);
         cell.textLabel.text = row[1];
         if (color) {
             UIView *swatch = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 24, 24)];
             swatch.layer.cornerRadius = 12;
+            swatch.layer.borderWidth = 1;
+            swatch.layer.borderColor = UIColor.separatorColor.CGColor;
             swatch.backgroundColor = color;
             cell.accessoryView = swatch;
             cell.detailTextLabel.text = [NSString stringWithFormat:@"%.0f%% 不透明度", CGColorGetAlpha(color.CGColor) * 100];
@@ -106,15 +132,11 @@
     return cell;
 }
 
-- (void)store:(id)value atKey:(NSString *)key inGroup:(NSString *)group {
-    NSMutableDictionary *next = [self.values mutableCopy];
-    NSMutableDictionary *items = [next[group] mutableCopy] ?: [NSMutableDictionary new];
-    items[key] = value;
-    next[group] = items;
-    if (self.save(next)) {
-        self.values = next;
-        [self.tableView reloadData];
-    }
+- (BOOL)saveChild:(NSDictionary *)values {
+    if (!self.save(values)) return NO;
+    self.values = values;
+    [self.tableView reloadData];
+    return YES;
 }
 
 - (void)toggleCandidate:(UISwitch *)toggle {
@@ -125,82 +147,65 @@
 }
 
 - (void)editMetric:(NSString *)metric title:(NSString *)title {
-    if ([metric isEqual:@"visible"]) return;
     NSString *key = [NSString stringWithFormat:@"%@.%@", self.element, metric];
-    WTEditMetric(self, title, metric, WTElementMetric(self.values, self.element, metric), ^(NSNumber *value) {
-        [self store:value atKey:key inGroup:@"elementMetrics"];
-    });
-}
-
-- (void)editColor:(NSString *)role title:(NSString *)title dark:(BOOL)dark source:(UITableViewCell *)source {
-    self.colorKey = [NSString stringWithFormat:@"%@.element.%@.%@", dark ? @"dark" : @"light", self.element, role];
-    NSString *key = self.colorKey;
-    UIColor *current = WTElementColor(self.values, dark, self.element, role);
-    void (^showPicker)(void) = ^{
-        UIColorPickerViewController *picker = [UIColorPickerViewController new];
-        picker.title = title;
-        picker.delegate = self;
-        picker.supportsAlpha = YES;
-        if (current) picker.selectedColor = current;
-        [self presentViewController:picker animated:YES completion:nil];
-    };
-    if (!current) {
-        showPicker();
-        return;
-    }
-    UIAlertController *options = [UIAlertController alertControllerWithTitle:title message:nil
-                                                               preferredStyle:UIAlertControllerStyleActionSheet];
-    [options addAction:[UIAlertAction actionWithTitle:@"调整颜色" style:UIAlertActionStyleDefault
-        handler:^(__unused UIAlertAction *action) { showPicker(); }]];
-    [options addAction:[UIAlertAction actionWithTitle:@"恢复默认" style:UIAlertActionStyleDefault
-        handler:^(__unused UIAlertAction *action) { [self store:nil atKey:key inGroup:WTCustomColors]; }]];
-    [options addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    options.popoverPresentationController.sourceView = source;
-    options.popoverPresentationController.sourceRect = source.bounds;
-    [self presentViewController:options animated:YES completion:nil];
-}
-
-- (void)colorPickerViewControllerDidFinish:(UIColorPickerViewController *)picker {
-    CGFloat r, g, b, a;
-    if ([picker.selectedColor getRed:&r green:&g blue:&b alpha:&a]) {
-        NSArray *rgba = @[@(MIN(1, MAX(0, r))), @(MIN(1, MAX(0, g))),
-                          @(MIN(1, MAX(0, b))), @(MIN(1, MAX(0, a)))];
-        [self store:rgba atKey:self.colorKey inGroup:WTCustomColors];
-    }
+    WTEditMetric(self, title, metric, WTElementMetric(self.values, self.element, metric), WTDefaultMetric(self.element, metric),
+        ^(NSNumber *value) {
+            NSMutableDictionary *next = [self.values mutableCopy];
+            NSMutableDictionary *metrics = [next[@"elementMetrics"] mutableCopy] ?: [NSMutableDictionary new];
+            if ((self.isToolbar && [@[@"backgroundWidth", @"backgroundHeight"] containsObject:metric])) {
+                NSString *legacy = [self.element stringByAppendingString:@".size"];
+                NSNumber *size = metrics[legacy];
+                if (size) {
+                    for (NSString *dimension in @[@"backgroundWidth", @"backgroundHeight"]) {
+                        NSString *dimensionKey = [NSString stringWithFormat:@"%@.%@", self.element, dimension];
+                        if (!metrics[dimensionKey]) metrics[dimensionKey] = size;
+                    }
+                    [metrics removeObjectForKey:legacy];
+                }
+            }
+            metrics[key] = value;
+            next[@"elementMetrics"] = metrics;
+            [self saveChild:next];
+        });
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)index {
     [tableView deselectRowAtIndexPath:index animated:YES];
+    __weak WTElementController *weakSelf = self;
+    BOOL (^save)(NSDictionary *) = ^BOOL(NSDictionary *values) { return [weakSelf saveChild:values]; };
+    UIViewController *detail = nil;
     if (!self.element) {
-        NSArray *row = [self elements:index.section][index.row];
-        WTElementController *detail = [[WTElementController alloc] initWithStyle:UITableViewStyleInsetGrouped];
-        detail.values = self.values;
-        detail.title = row[1];
-        detail.element = row[0];
-        detail.group = index.section;
-        __weak WTElementController *weakSelf = self;
-        detail.save = ^BOOL(NSDictionary *next) {
-            WTElementController *parent = weakSelf;
-            if (!parent.save(next)) return NO;
-            parent.values = next;
-            return YES;
-        };
-        [self.navigationController pushViewController:detail animated:YES];
-    } else if (index.section == self.metricSection) {
+        NSArray *row = self.options[index.row];
+        if ([row[0] isEqual:@"brand"]) detail = WTContentSettingsController(@"logo", self.values, save);
+        else if ([row[0] isEqual:@"candidateExpand"]) detail = WTDetailsController(row[0], self.values, save);
+        else detail = WTElementDetailController(self.category, row[0], row[1], self.values, save);
+    } else if ([self isMetricSection:index.section]) {
         NSArray *row = self.metricRows[index.row];
-        [self editMetric:row[0] title:row[1]];
+        if ([row[0] isEqual:@"icon"]) detail = WTDetailsController(self.element, self.values, save);
+        else if (![row[0] isEqual:@"visible"]) [self editMetric:row[0] title:row[1]];
     } else {
         NSArray *row = self.colorRows[index.row];
-        [self editColor:row[0] title:row[1] dark:index.section == (self.isCandidateBar ? 2 : 1)
-                 source:[tableView cellForRowAtIndexPath:index]];
+        BOOL dark = [self isDarkSection:index.section];
+        NSString *key = WTElementColorKey(dark, self.element, row[0]);
+        UIColor *color = WTElementColor(self.values, dark, self.element, row[0]);
+        detail = WTColorController(row[1], key, color, self.values, save);
     }
+    if (detail) [self.navigationController pushViewController:detail animated:YES];
 }
 @end
 
-UITableViewController *WTElementSettingsController(NSDictionary *settings, BOOL (^save)(NSDictionary *)) {
+UITableViewController *WTElementDetailController(NSString *category, NSString *element, NSString *title,
+    NSDictionary *settings, BOOL (^save)(NSDictionary *values)) {
     WTElementController *controller = [[WTElementController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     controller.values = settings;
     controller.save = save;
-    controller.title = @"分项外观";
+    controller.category = category;
+    controller.element = element;
+    controller.title = title;
     return controller;
+}
+
+UITableViewController *WTElementSettingsController(NSString *category, NSDictionary *settings, BOOL (^save)(NSDictionary *)) {
+    NSString *title = [category isEqual:@"keys"] ? @"功能键配色" : [category isEqual:@"toolbar"] ? @"工具栏与 Logo" : @"候选字与候选栏";
+    return WTElementDetailController(category, nil, title, settings, save);
 }

@@ -11,7 +11,7 @@
 #define WT_APP_GROUP ""
 #endif
 
-NSString *const WTVersion = @"0.2.8";
+NSString *const WTVersion = @"0.2.9";
 NSString *const WTEnabled = @"enabled";
 NSString *const WTPalette = @"palette";
 NSString *const WTRadius = @"radius";
@@ -39,7 +39,7 @@ NSString *WTAcknowledgementName(NSString *revision) {
 
 NSDictionary *WTDefaults(void) {
     return @{WTEnabled:@NO, WTPalette:@(WTPaletteOriginal), WTRadius:@9, WTGap:@0, WTFont:@0, WTIcons:@0,
-             WTAutoReload:@YES, WTCustomColors:@{}, WTFontAsset:@{}, WTIconAssets:@{}, WTAudioAsset:@{}, WTReturnMode:@(WTReturnOriginal), WTReturnText:@"", @"elementMetrics":@{}, WTReturnStatesKey:@{}, WTLogoKey:@{}, WTCandidateVisible:@YES};
+             WTAutoReload:@YES, WTCustomColors:@{}, WTFontAsset:@{}, WTIconAssets:@{}, WTAudioAsset:@{}, WTReturnMode:@(WTReturnOriginal), WTReturnText:@"", @"elementMetrics":@{}, WTReturnStatesKey:@{}, WTLogoKey:@{}, WTCandidateVisible:@YES, @"colorHistory":@{}, @"favoriteColors":@[]};
 }
 
 NSURL *WTContainerURL(void) {
@@ -94,9 +94,10 @@ NSDictionary *WTReadSettingsWithStatus(NSString **status) {
             valid[key] = number;
         }
     }
-    for (NSString *key in @[WTCustomColors, WTFontAsset, WTIconAssets, WTAudioAsset, @"elementMetrics", WTReturnStatesKey, WTLogoKey]) {
+    for (NSString *key in @[WTCustomColors, WTFontAsset, WTIconAssets, WTAudioAsset, @"elementMetrics", WTReturnStatesKey, WTLogoKey, @"colorHistory"]) {
         if ([saved[key] isKindOfClass:NSDictionary.class]) valid[key] = saved[key];
     }
+    if ([saved[@"favoriteColors"] isKindOfClass:NSArray.class]) valid[@"favoriteColors"] = saved[@"favoriteColors"];
     NSString *returnText = saved[WTReturnText];
     if (WTValidCaption(returnText)) {
         valid[WTReturnText] = returnText;
@@ -127,8 +128,7 @@ static UIColor *WTColor(unsigned int rgb) {
                             blue:(rgb & 255) / 255.0 alpha:1];
 }
 
-static UIColor *WTColorOverride(NSDictionary *settings, NSString *key) {
-    NSArray *rgba = settings[WTCustomColors][key];
+UIColor *WTColorFromComponents(id rgba) {
     if ([rgba isKindOfClass:NSArray.class] && rgba.count == 4) {
         BOOL valid = YES;
         for (id component in rgba) {
@@ -141,10 +141,12 @@ static UIColor *WTColorOverride(NSDictionary *settings, NSString *key) {
     return nil;
 }
 
+NSString *WTElementColorKey(BOOL dark, NSString *element, NSString *role) {
+    return [NSString stringWithFormat:@"%@.element.%@.%@", dark ? @"dark" : @"light", element, role];
+}
+
 UIColor *WTElementColor(NSDictionary *settings, BOOL dark, NSString *element, NSString *role) {
-    if (!element) return nil;
-    NSString *key = [NSString stringWithFormat:@"%@.element.%@.%@", dark ? @"dark" : @"light", element, role];
-    return WTColorOverride(settings, key);
+    return element ? WTColorFromComponents(settings[WTCustomColors][WTElementColorKey(dark, element, role)]) : nil;
 }
 
 NSRange WTMetricLimits(NSString *metric) {
@@ -152,8 +154,10 @@ NSRange WTMetricLimits(NSString *metric) {
     if ([metric isEqual:@"iconSize"]) return NSMakeRange(8, 28);
     if ([metric isEqual:@"textSize"]) return NSMakeRange(8, 26);
     if ([metric isEqual:@"width"]) return NSMakeRange(100, 600);
-    if ([metric isEqual:@"height"]) return NSMakeRange(28, 36);
-    return NSMakeRange(0, 24);
+    if ([metric isEqual:@"height"]) return NSMakeRange(20, 44);
+    if ([metric isEqual:@"backgroundWidth"]) return NSMakeRange(12, 308);
+    if ([metric isEqual:@"backgroundHeight"]) return NSMakeRange(12, 52);
+    return NSMakeRange(0, 32);
 }
 
 NSNumber *WTElementMetric(NSDictionary *settings, NSString *element, NSString *metric) {
@@ -207,7 +211,7 @@ NSString *WTReturnIconSlot(NSDictionary *settings, NSString *state) {
 
 UIColor *WTThemeColor(NSDictionary *settings, BOOL dark, NSString *role) {
     NSString *key = [NSString stringWithFormat:@"%@.%@", dark ? @"dark" : @"light", role];
-    UIColor *custom = WTColorOverride(settings, key);
+    UIColor *custom = WTColorFromComponents(settings[WTCustomColors][key]);
     if (custom) return custom;
     NSInteger palette = [settings[WTPalette] integerValue];
     if (palette == WTPaletteMatte) {

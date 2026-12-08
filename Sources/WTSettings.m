@@ -135,8 +135,10 @@
 @end
 
 typedef NS_ENUM(NSInteger, WTSettingsSection) {
-    WTSettingsSectionShape,
-    WTSettingsSectionAppearance,
+    WTSettingsSectionTheme,
+    WTSettingsSectionKeys,
+    WTSettingsSectionBars,
+    WTSettingsSectionSound,
     WTSettingsSectionReload,
     WTSettingsSectionReset,
     WTSettingsSectionCount,
@@ -193,16 +195,15 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return WTSettingsSectionCount; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@2, @10, @5, @1][section] integerValue];
+    return [@[@4, @8, @2, @1, @5, @1][section] integerValue];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @[@"形状", @"外观", @"生效方式", @"恢复默认"][section];
+    return @[@"主题与配色", @"键帽与按键", @"工具栏与候选", @"声音", @"生效与诊断", @"恢复默认"][section];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == WTSettingsSectionAppearance && !WTStoreAvailable()) return @"当前签名缺少可用的主题共享容器。";
-    if (section == WTSettingsSectionShape) return @"间距调整键帽的可见边缘。";
+    if (section == WTSettingsSectionTheme && !WTStoreAvailable()) return @"当前签名缺少可用的主题共享容器。";
     if (section == WTSettingsSectionReload) return @"重新唤起会关闭并打开试打键盘。要让主程序和键盘扩展都从头启动，请重启 iPhone。";
     return nil;
 }
@@ -227,21 +228,16 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
     cell.textLabel.adjustsFontForContentSizeCategory = YES;
     cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
-    if (path.section == WTSettingsSectionAppearance) {
-        cell.textLabel.text = @[@"启用主题", @"配色预设", @"自定义配色", @"字体", @"图标预设", @"自定义图标", @"按键音", @"回车键", @"分项外观", @"键帽字号"][path.row];
+    if (path.section == WTSettingsSectionTheme) {
+        cell.textLabel.text = @[@"启用主题", @"配色预设", @"整体配色", @"颜色收藏"][path.row];
         if (path.row == 0) {
             cell.accessoryView = [self switchForKey:WTEnabled title:cell.textLabel.text];
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
         } else {
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             if (path.row == 1) cell.detailTextLabel.text = [self optionsForKey:WTPalette][[self.values[WTPalette] integerValue]];
-            if (path.row == 3) cell.detailTextLabel.text = self.values[WTFontAsset][@"name"] ?:
-                [self optionsForKey:WTFont][[self.values[WTFont] integerValue]];
-            if (path.row == 4) cell.detailTextLabel.text = [self optionsForKey:WTIcons][[self.values[WTIcons] integerValue]];
-            if (path.row == 6) cell.detailTextLabel.text = self.values[WTAudioAsset][@"name"] ?: @"输入法原声";
-
         }
-    } else if (path.section == WTSettingsSectionShape) {
+    } else if (path.section == WTSettingsSectionKeys && path.row < 2) {
         NSString *key = path.row == 0 ? WTRadius : WTGap;
         NSString *title = path.row == 0 ? @"键帽圆角" : @"键帽间距";
         UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 116, 44)];
@@ -269,7 +265,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
         [reset.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
         [reset addTarget:self action:@selector(resetShape:) forControlEvents:UIControlEventTouchUpInside];
         UILabel *label = [UILabel new];
-        label.text = title;
+        label.text = [NSString stringWithFormat:@"%@（默认 %@ pt）", title, WTDefaults()[key]];
         label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
         label.adjustsFontForContentSizeCategory = YES;
         UIStackView *accessory = [[UIStackView alloc] initWithArrangedSubviews:@[slider, number, reset]];
@@ -290,6 +286,19 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
             [stack.bottomAnchor constraintEqualToAnchor:margins.bottomAnchor]
         ]];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    } else if (path.section == WTSettingsSectionKeys) {
+        cell.textLabel.text = @[@"键盘字体", @"键帽字号", @"回车键", @"图标预设", @"键帽图标", @"功能键配色"][path.row - 2];
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        if (path.row == 2) cell.detailTextLabel.text = self.values[WTFontAsset][@"name"] ?:
+            [self optionsForKey:WTFont][[self.values[WTFont] integerValue]];
+        if (path.row == 5) cell.detailTextLabel.text = [self optionsForKey:WTIcons][[self.values[WTIcons] integerValue]];
+    } else if (path.section == WTSettingsSectionBars) {
+        cell.textLabel.text = path.row == 0 ? @"工具栏与 Logo" : @"候选字与候选栏";
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else if (path.section == WTSettingsSectionSound) {
+        cell.textLabel.text = @"按键音";
+        cell.detailTextLabel.text = self.values[WTAudioAsset][@"name"] ?: @"输入法原声";
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     } else if (path.section == WTSettingsSectionReload) {
         if (path.row == 4) {
             cell.textLabel.text = self.reloadMessage;
@@ -547,32 +556,36 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
         return;
     }
     if (!WTStoreAvailable()) return;
+    __weak WTSettingsController *weakSelf = self;
+    BOOL (^save)(NSDictionary *) = ^BOOL(NSDictionary *values) { return [weakSelf save:values]; };
+    UITableViewCell *cell = [tableView cellForRowAtIndexPath:path];
+    UIViewController *detail = nil;
     if (path.section == WTSettingsSectionReset) {
-        if (![self save:WTDefaults()]) [self showError:@"恢复失败" error:nil];
+        NSMutableDictionary *defaults = [WTDefaults() mutableCopy];
+        defaults[@"favoriteColors"] = self.values[@"favoriteColors"] ?: @[];
+        defaults[@"colorHistory"] = self.values[@"colorHistory"] ?: @{};
+        if (![self save:defaults]) [self showError:@"恢复失败" error:nil];
     } else if (path.section == WTSettingsSectionReload && path.row == 1) {
         [self persist:self.values requestReload:YES];
-    } else if (path.section == WTSettingsSectionAppearance) {
-        if (path.row == 8) {
-            __weak WTSettingsController *weakSelf = self;
-            [self.navigationController pushViewController:WTElementSettingsController(self.values,
-                ^BOOL(NSDictionary *values) { return [weakSelf save:values]; }) animated:YES];
-        } else if (path.row == 7 || path.row == 9) {
-            __weak WTSettingsController *weakSelf = self;
-            [self.navigationController pushViewController:WTContentSettingsController(
-                path.row == 7 ? @"return" : @"glyphs", self.values,
-                ^BOOL(NSDictionary *values) { return [weakSelf save:values]; }) animated:YES];
-        } else if (path.row == 6) {
-            [self showClickSoundOptionsFrom:[tableView cellForRowAtIndexPath:path]];
-        } else if (path.row == 2 || path.row == 5) {
-            __weak WTSettingsController *weakSelf = self;
-            UITableViewController *details = WTDetailsController(path.row == 5, self.values,
-                ^BOOL(NSDictionary *values) { return [weakSelf save:values]; });
-            [self.navigationController pushViewController:details animated:YES];
-        } else {
-            NSString *key = path.row == 1 ? WTPalette : path.row == 3 ? WTFont : WTIcons;
-            if (path.row > 0) [self choosePreset:key from:[tableView cellForRowAtIndexPath:path]];
+    } else if (path.section == WTSettingsSectionTheme) {
+        if (path.row == 1) [self choosePreset:WTPalette from:cell];
+        if (path.row == 2) detail = WTDetailsController(@"colors", self.values, save);
+        if (path.row == 3) detail = WTColorController(@"颜色收藏", nil, nil, self.values, save);
+    } else if (path.section == WTSettingsSectionKeys) {
+        switch (path.row) {
+            case 2: [self choosePreset:WTFont from:cell]; break;
+            case 3: detail = WTContentSettingsController(@"glyphs", self.values, save); break;
+            case 4: detail = WTContentSettingsController(@"return", self.values, save); break;
+            case 5: [self choosePreset:WTIcons from:cell]; break;
+            case 6: detail = WTDetailsController(@"keys", self.values, save); break;
+            case 7: detail = WTElementSettingsController(@"keys", self.values, save); break;
         }
+    } else if (path.section == WTSettingsSectionBars) {
+        detail = WTElementSettingsController(path.row == 0 ? @"toolbar" : @"candidate", self.values, save);
+    } else if (path.section == WTSettingsSectionSound) {
+        [self showClickSoundOptionsFrom:cell];
     }
+    if (detail) [self.navigationController pushViewController:detail animated:YES];
 }
 
 @end
