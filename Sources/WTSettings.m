@@ -4,6 +4,7 @@
 
 @interface WTSettingsController : UITableViewController
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *values;
+@property(nonatomic, weak) UIButton *entryButton;
 @end
 
 @implementation WTSettingsController
@@ -24,6 +25,11 @@
 
 - (void)close {
     [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    self.entryButton.hidden = NO;
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
@@ -184,56 +190,99 @@
 static void (*WTOriginalMainAppear)(id, SEL, BOOL);
 static char WTEntryKey;
 
-static void WTAddEntry(UIViewController *controller) {
-    if (objc_getAssociatedObject(controller, &WTEntryKey)) return;
-    __weak UIViewController *weakController = controller;
-    UIAction *action = [UIAction actionWithTitle:@"键盘外观" image:[UIImage systemImageNamed:@"paintbrush"]
-                                identifier:nil handler:^(__unused UIAction *sender) {
-        UIViewController *host = weakController;
-        if (!host || host.presentedViewController) return;
-        UINavigationController *settings = [[UINavigationController alloc]
-                        initWithRootViewController:[WTSettingsController new]];
-        [host presentViewController:settings animated:YES completion:nil];
-    }];
-    UIBarButtonItem *navEntry = nil;
-    if (@available(iOS 16.0, *)) {
-        if (controller.navigationController && !controller.navigationController.navigationBarHidden) {
-            navEntry = [[UIBarButtonItem alloc] initWithPrimaryAction:action menu:nil];
+static UIViewController *WTPresentationHost(UIWindow *window) {
+    UIViewController *host = window.rootViewController;
+    while (host) {
+        UIViewController *next = host.presentedViewController;
+        if (!next && [host isKindOfClass:UINavigationController.class]) {
+            next = ((UINavigationController *)host).visibleViewController;
         }
+        if (!next && [host isKindOfClass:UITabBarController.class]) {
+            next = ((UITabBarController *)host).selectedViewController;
+        }
+        if (!next || next == host) break;
+        host = next;
     }
-    if (navEntry) {
-        NSArray *items = controller.navigationItem.rightBarButtonItems ?: @[];
-        controller.navigationItem.rightBarButtonItems = [items arrayByAddingObject:navEntry];
-        objc_setAssociatedObject(controller, &WTEntryKey, navEntry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return host;
+}
+
+static void WTAddEntry(UIWindow *window) {
+    if (!window || !window.rootViewController || window.hidden ||
+        window.windowLevel != UIWindowLevelNormal) return;
+    UIButton *existing = objc_getAssociatedObject(window, &WTEntryKey);
+    if (existing) {
+        [window bringSubviewToFront:existing];
         return;
     }
+
+    __weak UIWindow *weakWindow = window;
+    UIAction *action = [UIAction actionWithTitle:@"键盘外观" image:[UIImage systemImageNamed:@"paintbrush"]
+                                identifier:nil handler:^(__unused UIAction *sender) {
+        UIWindow *strongWindow = weakWindow;
+        UIViewController *host = WTPresentationHost(strongWindow);
+        if (!host || host.viewIfLoaded.window != strongWindow ||
+            host.isBeingDismissed || [host isKindOfClass:UIAlertController.class]) return;
+        WTSettingsController *settings = [WTSettingsController new];
+        settings.entryButton = objc_getAssociatedObject(strongWindow, &WTEntryKey);
+        UINavigationController *navigation = [[UINavigationController alloc]
+                                                initWithRootViewController:settings];
+        [host presentViewController:navigation animated:YES completion:^{
+            settings.entryButton.hidden = YES;
+        }];
+    }];
     UIButtonConfiguration *style = UIButtonConfiguration.tintedButtonConfiguration;
     style.title = @"键盘外观";
     style.image = [UIImage systemImageNamed:@"paintbrush"];
     style.imagePadding = 6;
     style.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    style.baseBackgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
     UIButton *entry = [UIButton buttonWithConfiguration:style primaryAction:action];
     entry.translatesAutoresizingMaskIntoConstraints = NO;
-    UIView *view = controller.view;
-    [view addSubview:entry];
-    UIEdgeInsets insets = controller.additionalSafeAreaInsets;
-    insets.top += 52;
-    controller.additionalSafeAreaInsets = insets;
+    [window addSubview:entry];
     [NSLayoutConstraint activateConstraints:@[
-        [entry.trailingAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.trailingAnchor constant:-16],
-        [entry.bottomAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.topAnchor constant:-4],
+        [entry.trailingAnchor constraintEqualToAnchor:window.safeAreaLayoutGuide.trailingAnchor constant:-16],
+        [entry.topAnchor constraintEqualToAnchor:window.safeAreaLayoutGuide.topAnchor constant:6],
         [entry.heightAnchor constraintGreaterThanOrEqualToConstant:44]
     ]];
-    objc_setAssociatedObject(controller, &WTEntryKey, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(window, &WTEntryKey, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSLog(@"[WeTypeTheme 0.1.1] settings entry attached");
+}
+
+static void WTAttachToActiveScene(id object) {
+    if (![object isKindOfClass:UIWindowScene.class]) return;
+    for (UIWindow *window in ((UIWindowScene *)object).windows) {
+        if (window.isKeyWindow) WTAddEntry(window);
+    }
 }
 
 static void WTMainAppear(UIViewController *self, SEL selector, BOOL animated) {
     WTOriginalMainAppear(self, selector, animated);
-    WTAddEntry(self);
+    WTAddEntry(self.viewIfLoaded.window);
 }
 
 void WTInstallAppEntry(void) {
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserverForName:UIWindowDidBecomeKeyNotification object:nil
+                         queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event) {
+        if ([event.object isKindOfClass:UIWindow.class]) WTAddEntry(event.object);
+    }];
+    [center addObserverForName:UISceneDidActivateNotification object:nil
+                         queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event) {
+        WTAttachToActiveScene(event.object);
+    }];
+    [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
+                         queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event) {
+        id scenes = WTObject(event.object, NSSelectorFromString(@"connectedScenes"));
+        if (![scenes isKindOfClass:NSSet.class]) return;
+        for (UIScene *scene in scenes) {
+            if (scene.activationState == UISceneActivationStateForegroundActive) {
+                WTAttachToActiveScene(scene);
+            }
+        }
+    }];
     WTOriginalMainAppear = (void (*)(id, SEL, BOOL))WTReplaceMethod(
         NSClassFromString(@"WBMainRNViewController"), @selector(viewDidAppear:),
         (IMP)WTMainAppear, 'v', 3);
+    NSLog(@"[WeTypeTheme 0.1.1] window observers installed; page callback %@",
+          WTOriginalMainAppear ? @"available" : @"unavailable");
 }

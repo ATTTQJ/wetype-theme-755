@@ -1,7 +1,10 @@
 #import "WTTheme.h"
+#import <mach-o/dyld.h>
+#import <mach-o/loader.h>
 #import <math.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <uuid/uuid.h>
 
 #ifndef WT_APP_GROUP
 #define WT_APP_GROUP ""
@@ -115,14 +118,41 @@ id WTObject(id object, SEL selector) {
     return result[0] == '@' ? ((id (*)(id, SEL))objc_msgSend)(object, selector) : nil;
 }
 
+static NSString *WTExecutableUUID(void) {
+    const struct mach_header *image = _dyld_get_image_header(0);
+    if (!image || image->magic != MH_MAGIC_64 || image->filetype != MH_EXECUTE) return nil;
+
+    const struct mach_header_64 *header = (const struct mach_header_64 *)image;
+    const uint8_t *cursor = (const uint8_t *)(header + 1);
+    size_t remaining = header->sizeofcmds;
+    for (uint32_t index = 0; index < header->ncmds; index++) {
+        if (remaining < sizeof(struct load_command)) break;
+        const struct load_command *command = (const struct load_command *)cursor;
+        if (command->cmdsize < sizeof(*command) || command->cmdsize > remaining) break;
+        if (command->cmd == LC_UUID && command->cmdsize >= sizeof(struct uuid_command)) {
+            const struct uuid_command *identifier = (const struct uuid_command *)command;
+            uuid_string_t value;
+            uuid_unparse_lower(identifier->uuid, value);
+            return [NSString stringWithUTF8String:value];
+        }
+        cursor += command->cmdsize;
+        remaining -= command->cmdsize;
+    }
+    return nil;
+}
+
 __attribute__((constructor))
 static void WTInitialize(void) {
     @autoreleasepool {
-        NSBundle *bundle = NSBundle.mainBundle;
-        if (![[bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] isEqual:@"4.0.2"] ||
-            ![[bundle objectForInfoDictionaryKey:@"CFBundleVersion"] isEqual:@"755"]) return;
-        NSString *bundleID = bundle.bundleIdentifier;
-        if ([bundleID isEqualToString:@"com.tencent.wetype"]) WTInstallAppEntry();
-        if ([bundleID isEqualToString:@"com.tencent.wetype.keyboard"]) WTInstallKeyboardTheme();
+        NSString *identifier = WTExecutableUUID();
+        if ([identifier isEqualToString:@"62ec1123-d4e8-3bb1-8492-d6401f7cb849"]) {
+            NSLog(@"[WeTypeTheme 0.1.1] loaded in wxkb");
+            WTInstallAppEntry();
+        } else if ([identifier isEqualToString:@"ad7af39b-5998-3eb3-895e-0cc0d79fa87e"]) {
+            NSLog(@"[WeTypeTheme 0.1.1] loaded in wxkb_plugin");
+            WTInstallKeyboardTheme();
+        } else {
+            NSLog(@"[WeTypeTheme 0.1.1] unsupported executable UUID: %@", identifier ?: @"unavailable");
+        }
     }
 }
