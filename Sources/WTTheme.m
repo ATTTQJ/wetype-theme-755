@@ -128,8 +128,9 @@ static UIColor *WTColor(unsigned int rgb) {
                             blue:(rgb & 255) / 255.0 alpha:1];
 }
 
-UIColor *WTColorFromComponents(id rgba) {
-    if ([rgba isKindOfClass:NSArray.class] && rgba.count == 4) {
+UIColor *WTColorFromComponents(id value) {
+    if ([value isKindOfClass:NSArray.class] && [value count] == 4) {
+        NSArray *rgba = value;
         BOOL valid = YES;
         for (id component in rgba) {
             if (![component isKindOfClass:NSNumber.class] || [component doubleValue] < 0 ||

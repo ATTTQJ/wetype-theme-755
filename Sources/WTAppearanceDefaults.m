@@ -2,7 +2,8 @@
 #import <math.h>
 
 static NSURL *WTObservedAppearanceURL(void) {
-    return [WTContainerURL() URLByAppendingPathComponent:@"WeTypeTheme-Appearance.plist"];
+    NSURL *directory = [WTContainerURL() URLByAppendingPathComponent:@"WeTypeThemeAppearance" isDirectory:YES];
+    return [directory URLByAppendingPathComponent:@"defaults.plist"];
 }
 
 static NSDictionary *WTReadObservedAppearance(void) {
@@ -37,7 +38,9 @@ void WTObserveAppearance(NSString *element, NSDictionary<NSString *, NSNumber *>
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         pending = NO;
         NSURL *url = WTObservedAppearanceURL();
-        if (url) [appearance writeToURL:url atomically:YES];
+        if (url && [NSFileManager.defaultManager createDirectoryAtURL:[url URLByDeletingLastPathComponent]
+                                     withIntermediateDirectories:YES attributes:nil error:NULL])
+            [appearance writeToURL:url atomically:YES];
     });
 }
 
@@ -72,6 +75,8 @@ NSNumber *WTDefaultMetric(NSString *element, NSString *metric) {
 
 NSString *WTMetricSummary(NSDictionary *settings, NSString *element, NSString *metric) {
     NSNumber *custom = WTElementMetric(settings, element, metric);
+    if (!custom && [@[@"backgroundWidth", @"backgroundHeight"] containsObject:metric])
+        custom = WTElementMetric(settings, element, @"size");
     NSNumber *original = WTDefaultMetric(element, metric);
     NSString *base = original ? [NSString stringWithFormat:@"默认 %@ pt", original] : @"默认 · 随布局";
     return custom ? [NSString stringWithFormat:@"%@ pt（%@）", custom, base] : base;

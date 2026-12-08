@@ -575,7 +575,10 @@ static void WTRoundedBackdrop(UIView *view, const void *key, UIColor *color, CGR
 }
 
 static NSNumber *WTToolbarMetric(NSString *slot, NSString *metric) {
-    return WTElementMetric(WTCurrent, slot, metric) ?: WTElementMetric(WTCurrent, @"toolbarAll", metric);
+    NSNumber *specific = WTElementMetric(WTCurrent, slot, metric);
+    if (!specific && [@[@"backgroundWidth", @"backgroundHeight"] containsObject:metric])
+        specific = WTElementMetric(WTCurrent, slot, @"size");
+    return specific ?: WTElementMetric(WTCurrent, @"toolbarAll", metric);
 }
 
 static UIColor *WTToolbarFill(UIButton *button, NSString *slot) {
@@ -897,8 +900,7 @@ static void WTCandidateText(UIView *cell, SEL selector) {
     WTOriginalCandidateText(cell, selector);
     UILabel *label = WTObject(cell, @selector(textLabel));
     NSNumber *size = WTCandidateSize();
-    if (!size && [label.font isKindOfClass:UIFont.class])
-        WTObserveAppearance(@"candidateBar", @{@"textSize":@(label.font.pointSize)}, nil);
+    if (!size) WTObserveLabelFont(label, @"candidateBar");
     UIColor *tint = WTOn() && WTCandidateIsFocused(cell) ?
         WTElementColor(WTCurrent, WTDark(cell), @"candidateFocus", @"tint") : nil;
     if (WTOn() && !tint) tint = WTElementColor(WTCurrent, WTDark(cell), @"candidateBar", @"tint");

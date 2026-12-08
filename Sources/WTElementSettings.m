@@ -148,11 +148,13 @@
 
 - (void)editMetric:(NSString *)metric title:(NSString *)title {
     NSString *key = [NSString stringWithFormat:@"%@.%@", self.element, metric];
-    WTEditMetric(self, title, metric, WTElementMetric(self.values, self.element, metric), WTDefaultMetric(self.element, metric),
-        ^(NSNumber *value) {
+    NSNumber *current = WTElementMetric(self.values, self.element, metric);
+    BOOL legacyDimension = self.isToolbar && [@[@"backgroundWidth", @"backgroundHeight"] containsObject:metric];
+    if (!current && legacyDimension) current = WTElementMetric(self.values, self.element, @"size");
+    WTEditMetric(self, title, metric, current, WTDefaultMetric(self.element, metric), ^(NSNumber *value) {
             NSMutableDictionary *next = [self.values mutableCopy];
             NSMutableDictionary *metrics = [next[@"elementMetrics"] mutableCopy] ?: [NSMutableDictionary new];
-            if ((self.isToolbar && [@[@"backgroundWidth", @"backgroundHeight"] containsObject:metric])) {
+            if (legacyDimension) {
                 NSString *legacy = [self.element stringByAppendingString:@".size"];
                 NSNumber *size = metrics[legacy];
                 if (size) {
