@@ -1,0 +1,154 @@
+#import "WTTheme.h"
+#import <CoreText/CoreText.h>
+#import <ImageIO/ImageIO.h>
+
+NSArray<NSArray<NSString *> *> *WTIconSlots(void) {
+    return @[
+        @[@"brand", @"品牌图标", @"sparkle"],
+        @[@"voice", @"工具栏语音", @"mic"],
+        @[@"clipboard", @"工具栏剪贴板", @"list.clipboard"],
+        @[@"emoji", @"表情键", @"face.smiling"],
+        @[@"delete", @"删除键", @"delete.left"],
+        @[@"deletePressed", @"删除键 · 按下", @"delete.left.fill"],
+        @[@"shiftOff", @"大小写 · 小写", @"shift"],
+        @[@"shiftOn", @"大小写 · 单次大写", @"shift.fill"],
+        @[@"capsLock", @"大小写 · 大写锁定", @"capslock.fill"],
+        @[@"language", @"中英切换键", @"character.bubble"],
+        @[@"globe", @"键盘内切换键", @"globe"],
+    ];
+}
+
+static NSURL *WTAssetDirectory(void) {
+    return [WTContainerURL() URLByAppendingPathComponent:@"WeTypeThemeAssets" isDirectory:YES];
+}
+
+static NSURL *WTAssetURL(id asset) {
+    if (![asset isKindOfClass:NSDictionary.class]) return nil;
+    id filename = asset[@"file"];
+    if (![filename isKindOfClass:NSString.class] || [filename length] > 48) return nil;
+    if (![[NSUUID alloc] initWithUUIDString:[filename stringByDeletingPathExtension]]) return nil;
+    if (![@[@"png", @"otf", @"ttf"] containsObject:[filename pathExtension]]) return nil;
+    return [WTAssetDirectory() URLByAppendingPathComponent:filename isDirectory:NO];
+}
+
+static NSString *WTPostScriptName(NSData *data) {
+    if (!data.length) return nil;
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
+    if (!provider) return nil;
+    CGFontRef font = CGFontCreateWithDataProvider(provider);
+    CGDataProviderRelease(provider);
+    if (!font) return nil;
+    NSString *name = CFBridgingRelease(CGFontCopyPostScriptName(font));
+    CGFontRelease(font);
+    return name;
+}
+
+static NSData *WTNormalizeIcon(NSData *data) {
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+    if (!source) return nil;
+    NSDictionary *options = @{
+        (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways:@YES,
+        (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform:@YES,
+        (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize:@256,
+    };
+    CGImageRef thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)options);
+    CFRelease(source);
+    if (!thumbnail) return nil;
+    NSData *png = UIImagePNGRepresentation([UIImage imageWithCGImage:thumbnail]);
+    CGImageRelease(thumbnail);
+    return png;
+}
+
+static void WTAssetError(NSError **error, NSString *message) {
+    if (error) *error = [NSError errorWithDomain:@"WeTypeTheme" code:2
+                                        userInfo:@{NSLocalizedDescriptionKey:message}];
+}
+
+NSDictionary *WTImportThemeAsset(NSURL *source, BOOL font, NSError **error) {
+    NSURL *directory = WTAssetDirectory();
+    if (!directory) {
+        WTAssetError(error, @"当前签名未提供主题共享容器。");
+        return nil;
+    }
+    NSString *extension = source.pathExtension.lowercaseString;
+    if (font && ![@[@"ttf", @"otf"] containsObject:extension]) {
+        WTAssetError(error, @"请选用 TTF 或 OTF 字体。");
+        return nil;
+    }
+    BOOL scoped = [source startAccessingSecurityScopedResource];
+    NSNumber *fileSize = nil;
+    BOOL hasSize = [source getResourceValue:&fileSize forKey:NSURLFileSizeKey error:error];
+    NSUInteger limit = font ? 32 * 1024 * 1024 : 12 * 1024 * 1024;
+    NSData *data = nil;
+    if (hasSize && fileSize.unsignedLongLongValue > limit) {
+        WTAssetError(error, font ? @"字体文件超过 32 MB。" : @"图标文件超过 12 MB。");
+    } else if (hasSize) {
+        data = [NSData dataWithContentsOfURL:source options:NSDataReadingMappedIfSafe error:error];
+    }
+    if (scoped) [source stopAccessingSecurityScopedResource];
+    if (!data) return nil;
+    if (data.length > limit) {
+        WTAssetError(error, @"文件大小超出限制。");
+        return nil;
+    }
+    NSString *postScript = font ? WTPostScriptName(data) : nil;
+    if (!font) data = WTNormalizeIcon(data);
+    if ((font && !postScript.length) || !data.length) {
+        WTAssetError(error, font ? @"无法读取这个字体。" : @"无法读取这个图标。");
+        return nil;
+    }
+    if (![NSFileManager.defaultManager createDirectoryAtURL:directory
+                                 withIntermediateDirectories:YES attributes:nil error:error]) return nil;
+    NSString *filename = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:font ? extension : @"png"];
+    NSURL *destination = [directory URLByAppendingPathComponent:filename];
+    if (![data writeToURL:destination options:NSDataWritingAtomic error:error]) return nil;
+    return @{@"file":filename, @"name":source.lastPathComponent ?: filename,
+             @"postScript":postScript ?: @""};
+}
+
+UIFont *WTThemeFont(NSDictionary *settings, UIFont *base) {
+    if (![base isKindOfClass:UIFont.class]) return base;
+    NSDictionary *asset = settings[WTFontAsset];
+    NSURL *url = WTAssetURL(asset);
+    NSString *name = url ? asset[@"postScript"] : nil;
+    if (![name isKindOfClass:NSString.class] || !name.length) {
+        return WTFontWithChoice(base, [settings[WTFont] integerValue]);
+    }
+    static NSURL *registered;
+    if (![registered isEqual:url]) {
+        if (registered) CTFontManagerUnregisterFontsForURL((__bridge CFURLRef)registered,
+                                                           kCTFontManagerScopeProcess, NULL);
+        BOOL loaded = CTFontManagerRegisterFontsForURL((__bridge CFURLRef)url, kCTFontManagerScopeProcess, NULL);
+        registered = loaded ? url : nil;
+    }
+    return registered ? ([UIFont fontWithName:name size:base.pointSize] ?: base) : base;
+}
+
+UIImage *WTThemeImage(NSDictionary *settings, NSString *slot) {
+    if (!slot.length) return nil;
+    NSDictionary *asset = settings[WTIconAssets][slot];
+    if ([slot isEqualToString:@"brand"] && [asset isKindOfClass:NSDictionary.class] &&
+        [asset[@"hidden"] isEqual:@YES]) {
+        static UIImage *blank;
+        static dispatch_once_t blankToken;
+        dispatch_once(&blankToken, ^{
+            UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(1, 1)];
+            blank = [renderer imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {}];
+        });
+        return blank;
+    }
+    NSURL *url = WTAssetURL(asset);
+    if (!url) return nil;
+    static NSCache<NSURL *, UIImage *> *cache;
+    static dispatch_once_t token;
+    dispatch_once(&token, ^{
+        cache = [NSCache new];
+        cache.countLimit = 24;
+    });
+    UIImage *image = [cache objectForKey:url];
+    if (!image) {
+        image = [UIImage imageWithContentsOfFile:url.path];
+        if (image) [cache setObject:image forKey:url];
+    }
+    return image;
+}

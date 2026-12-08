@@ -16,34 +16,52 @@ NSString *const WTRadius = @"radius";
 NSString *const WTGap = @"gap";
 NSString *const WTFont = @"font";
 NSString *const WTIcons = @"icons";
+NSString *const WTAutoReload = @"autoReload";
+NSString *const WTCustomColors = @"customColors";
+NSString *const WTFontAsset = @"fontAsset";
+NSString *const WTIconAssets = @"iconAssets";
+CFStringRef const WTReloadNotification = CFSTR("com.wetype-theme.appearance.reload." WT_APP_GROUP);
 
-NSDictionary<NSString *, NSNumber *> *WTDefaults(void) {
-    return @{WTEnabled:@NO, WTPalette:@1, WTRadius:@9, WTGap:@0, WTFont:@0, WTIcons:@0};
+NSDictionary *WTDefaults(void) {
+    return @{WTEnabled:@NO, WTPalette:@1, WTRadius:@9, WTGap:@0, WTFont:@0, WTIcons:@0,
+             WTAutoReload:@YES, WTCustomColors:@{}, WTFontAsset:@{}, WTIconAssets:@{}};
+}
+
+NSURL *WTContainerURL(void) {
+    NSString *group = [NSString stringWithUTF8String:WT_APP_GROUP];
+    if (group.length == 0) return nil;
+    return [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
 }
 
 static NSURL *WTSettingsURL(void) {
-    NSString *group = [NSString stringWithUTF8String:WT_APP_GROUP];
-    if (group.length == 0) return nil;
-    NSURL *container = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
-    return [container URLByAppendingPathComponent:@"WeTypeTheme-v1.plist" isDirectory:NO];
+    return [WTContainerURL() URLByAppendingPathComponent:@"WeTypeTheme-v1.plist" isDirectory:NO];
+}
+
+void WTRequestReload(void) {
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         WTReloadNotification, NULL, NULL, true);
 }
 
 BOOL WTStoreAvailable(void) {
     return WTSettingsURL() != nil;
 }
 
-NSDictionary<NSString *, NSNumber *> *WTReadSettings(void) {
+NSDictionary *WTReadSettings(void) {
     NSURL *url = WTSettingsURL();
     NSDictionary *saved = url ? [NSDictionary dictionaryWithContentsOfURL:url] : nil;
     if (![saved isKindOfClass:NSDictionary.class]) return WTDefaults();
     NSMutableDictionary *valid = [WTDefaults() mutableCopy];
-    NSDictionary *maximum = @{WTEnabled:@1, WTPalette:@2, WTRadius:@14, WTGap:@3, WTFont:@2, WTIcons:@1};
-    for (NSString *key in valid.allKeys) {
+    NSDictionary *maximum = @{WTEnabled:@1, WTPalette:@2, WTRadius:@14, WTGap:@3, WTFont:@2,
+                              WTIcons:@1, WTAutoReload:@1};
+    for (NSString *key in maximum) {
         NSNumber *number = saved[key];
         if ([number isKindOfClass:NSNumber.class] && isfinite(number.doubleValue) &&
             number.doubleValue >= 0 && number.doubleValue <= [maximum[key] doubleValue]) {
             valid[key] = number;
         }
+    }
+    for (NSString *key in @[WTCustomColors, WTFontAsset, WTIconAssets]) {
+        if ([saved[key] isKindOfClass:NSDictionary.class]) valid[key] = saved[key];
     }
     return [valid copy];
 }
@@ -65,6 +83,24 @@ static UIColor *WTColor(unsigned int rgb) {
     return [UIColor colorWithRed:((rgb >> 16) & 255) / 255.0
                            green:((rgb >> 8) & 255) / 255.0
                             blue:(rgb & 255) / 255.0 alpha:1];
+}
+
+UIColor *WTThemeColor(NSDictionary *settings, BOOL dark, NSString *role) {
+    NSString *key = [NSString stringWithFormat:@"%@.%@", dark ? @"dark" : @"light", role];
+    NSArray *rgba = settings[WTCustomColors][key];
+    if ([rgba isKindOfClass:NSArray.class] && rgba.count == 4) {
+        BOOL valid = YES;
+        for (id component in rgba) {
+            if (![component isKindOfClass:NSNumber.class] || [component doubleValue] < 0 ||
+                [component doubleValue] > 1 || !isfinite([component doubleValue])) valid = NO;
+        }
+        if (valid) return [UIColor colorWithRed:[rgba[0] doubleValue] green:[rgba[1] doubleValue]
+                                          blue:[rgba[2] doubleValue] alpha:[rgba[3] doubleValue]];
+    }
+    NSInteger palette = [settings[WTPalette] integerValue];
+    if ([role isEqualToString:@"text"]) return WTIconColor(palette, dark);
+    if ([role isEqualToString:@"background"]) return WTColor(dark ? 0x242731 : 0xe8ecf2);
+    return WTKeyColor(palette, dark, [role isEqualToString:@"function"], [role isEqualToString:@"pressed"]);
 }
 
 UIColor *WTKeyColor(NSInteger palette, BOOL dark, BOOL functionKey, BOOL pressed) {
@@ -146,13 +182,13 @@ static void WTInitialize(void) {
     @autoreleasepool {
         NSString *identifier = WTExecutableUUID();
         if ([identifier isEqualToString:@"62ec1123-d4e8-3bb1-8492-d6401f7cb849"]) {
-            NSLog(@"[WeTypeTheme 0.1.1] loaded in wxkb");
+            NSLog(@"[WeTypeTheme 0.2] loaded in wxkb");
             WTInstallAppEntry();
         } else if ([identifier isEqualToString:@"ad7af39b-5998-3eb3-895e-0cc0d79fa87e"]) {
-            NSLog(@"[WeTypeTheme 0.1.1] loaded in wxkb_plugin");
+            NSLog(@"[WeTypeTheme 0.2] loaded in wxkb_plugin");
             WTInstallKeyboardTheme();
         } else {
-            NSLog(@"[WeTypeTheme 0.1.1] unsupported executable UUID: %@", identifier ?: @"unavailable");
+            NSLog(@"[WeTypeTheme 0.2] unsupported executable UUID: %@", identifier ?: @"unavailable");
         }
     }
 }

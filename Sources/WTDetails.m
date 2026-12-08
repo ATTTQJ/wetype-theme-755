@@ -1,0 +1,148 @@
+#import "WTTheme.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
+@interface WTDetailController : UITableViewController
+    <UIDocumentPickerDelegate, UIColorPickerViewControllerDelegate>
+@property(nonatomic) BOOL icons;
+@property(nonatomic, copy) NSDictionary *values;
+@property(nonatomic, copy) BOOL (^save)(NSDictionary *);
+@property(nonatomic, copy) NSString *selectedKey;
+@end
+
+@implementation WTDetailController
+
+- (NSArray<NSArray<NSString *> *> *)colors {
+    return @[@[@"background",@"键盘底色"], @[@"letter",@"字母键"], @[@"function",@"功能键"],
+             @[@"pressed",@"按下态"], @[@"text",@"文字与符号"]];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.icons ? 1 : 2; }
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return self.icons ? WTIconSlots().count : self.colors.count;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return self.icons ? nil : section == 0 ? @"浅色" : @"深色";
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return self.icons ? @"每个按钮和状态可单独导入图片。品牌图标也可以隐藏。" : nil;
+}
+
+- (NSString *)colorKey:(NSIndexPath *)path {
+    return [NSString stringWithFormat:@"%@.%@", path.section ? @"dark" : @"light", self.colors[path.row][0]];
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    cell.textLabel.adjustsFontForContentSizeCategory = YES;
+    cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    if (self.icons) {
+        NSArray *slot = WTIconSlots()[path.row];
+        NSDictionary *asset = self.values[WTIconAssets][slot[0]];
+        cell.textLabel.text = slot[1];
+        cell.detailTextLabel.text = [asset[@"hidden"] boolValue] ? @"隐藏" : asset[@"name"] ?: @"默认";
+        UIImage *image = WTThemeImage(self.values, slot[0]);
+        if (image && ![asset[@"hidden"] boolValue]) {
+            UIImageView *thumbnail = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 26, 26)];
+            thumbnail.image = image;
+            thumbnail.contentMode = UIViewContentModeScaleAspectFit;
+            cell.accessoryView = thumbnail;
+        } else {
+            cell.imageView.image = [UIImage systemImageNamed:slot[2]];
+        }
+    } else {
+        NSArray *role = self.colors[path.row];
+        cell.textLabel.text = role[1];
+        UIView *swatch = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 24, 24)];
+        swatch.backgroundColor = WTThemeColor(self.values, path.section != 0, role[0]);
+        swatch.layer.cornerRadius = 12;
+        cell.accessoryView = swatch;
+    }
+    return cell;
+}
+
+- (void)storeValue:(id)value group:(NSString *)group key:(NSString *)key {
+    NSMutableDictionary *next = [self.values mutableCopy];
+    NSMutableDictionary *items = [next[group] mutableCopy];
+    items[key] = value;
+    next[group] = items;
+    if (self.save(next)) {
+        self.values = next;
+        [self.tableView reloadData];
+    }
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
+    [tableView deselectRowAtIndexPath:path animated:YES];
+    UITableViewCell *source = [tableView cellForRowAtIndexPath:path];
+    if (self.icons) {
+        self.selectedKey = WTIconSlots()[path.row][0];
+        UIAlertController *options = [UIAlertController alertControllerWithTitle:source.textLabel.text
+                                         message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+        [options addAction:[UIAlertAction actionWithTitle:@"从文件导入" style:UIAlertActionStyleDefault
+              handler:^(__unused UIAlertAction *action) {
+            UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
+                                                     initForOpeningContentTypes:@[UTTypeImage] asCopy:YES];
+            picker.delegate = self;
+            [self presentViewController:picker animated:YES completion:nil];
+        }]];
+        if ([self.selectedKey isEqualToString:@"brand"]) {
+            [options addAction:[UIAlertAction actionWithTitle:@"隐藏图标" style:UIAlertActionStyleDefault
+                  handler:^(__unused UIAlertAction *action) {
+                [self storeValue:@{@"hidden":@YES} group:WTIconAssets key:self.selectedKey];
+            }]];
+        }
+        [options addAction:[UIAlertAction actionWithTitle:@"恢复默认" style:UIAlertActionStyleDefault
+              handler:^(__unused UIAlertAction *action) {
+            [self storeValue:nil group:WTIconAssets key:self.selectedKey];
+        }]];
+        [options addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        options.popoverPresentationController.sourceView = source;
+        options.popoverPresentationController.sourceRect = source.bounds;
+        [self presentViewController:options animated:YES completion:nil];
+    } else {
+        self.selectedKey = [self colorKey:path];
+        UIColorPickerViewController *picker = [UIColorPickerViewController new];
+        picker.title = source.textLabel.text;
+        picker.delegate = self;
+        picker.supportsAlpha = NO;
+        picker.selectedColor = WTThemeColor(self.values, path.section != 0, self.colors[path.row][0]);
+        [self presentViewController:picker animated:YES completion:nil];
+    }
+}
+
+- (void)colorPickerViewControllerDidFinish:(UIColorPickerViewController *)picker {
+    CGFloat r, g, b, a;
+    if ([picker.selectedColor getRed:&r green:&g blue:&b alpha:&a]) {
+        NSArray *rgba = @[@(MIN(1, MAX(0, r))), @(MIN(1, MAX(0, g))),
+                          @(MIN(1, MAX(0, b))), @(MIN(1, MAX(0, a)))];
+        [self storeValue:rgba group:WTCustomColors key:self.selectedKey];
+    }
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    if (urls.count != 1) return;
+    NSError *error = nil;
+    NSDictionary *asset = WTImportThemeAsset(urls.firstObject, NO, &error);
+    if (asset) {
+        [self storeValue:asset group:WTIconAssets key:self.selectedKey];
+    } else {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"图标导入失败"
+                                     message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+    }
+}
+@end
+
+UITableViewController *WTDetailsController(BOOL icons, NSDictionary *settings, BOOL (^save)(NSDictionary *)) {
+    WTDetailController *controller = [[WTDetailController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    controller.icons = icons;
+    controller.values = settings;
+    controller.save = save;
+    controller.title = icons ? @"自定义图标" : @"自定义配色";
+    return controller;
+}
