@@ -614,9 +614,13 @@ static BOOL WTHideToolbarBackground(void) {
     return WTOn() && ![WTCurrent[WTToolbarBackgroundVisible] boolValue];
 }
 
+static BOOL WTHideLogoBackdrop(UIButton *button, NSString *slot) {
+    return [slot isEqual:@"brand"] && !button.selected && WTLogoMode() == 3;
+}
+
 static BOOL WTToolbarUsesBackdrop(UIButton *button, NSString *slot) {
     return WTOn() && slot && ![slot isEqual:@"candidateExpand"] &&
-           (WTHideToolbarBackground() || WTToolbarFill(button, slot) || WTToolbarMetric(slot, @"size") ||
+           (WTHideToolbarBackground() || WTHideLogoBackdrop(button, slot) || WTToolbarFill(button, slot) || WTToolbarMetric(slot, @"size") ||
             WTToolbarMetric(slot, @"backgroundWidth") || WTToolbarMetric(slot, @"backgroundHeight") ||
             WTToolbarMetric(slot, @"radius") || objc_getAssociatedObject(button.imageView, &WTLogoImageOpacityKey));
 }
@@ -691,7 +695,8 @@ static void WTToolbarDisk(UIButton *button, NSString *slot) {
         objc_setAssociatedObject(button, &WTToolbarDiskBaseKey, base, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (![incoming isEqual:UIColor.clearColor]) WTOriginalButtonBackground(button, setter, UIColor.clearColor);
-    if (WTHideToolbarBackground() || objc_getAssociatedObject(button.imageView, &WTLogoImageOpacityKey)) {
+    if (WTHideToolbarBackground() || WTHideLogoBackdrop(button, slot) ||
+        objc_getAssociatedObject(button.imageView, &WTLogoImageOpacityKey)) {
         WTRoundedBackdrop(button, &WTToolbarDiskKey, nil, CGRectZero, 0);
         return;
     }
@@ -743,7 +748,7 @@ static CGFloat WTNextToolbarButtonX(UIView *view, UIView *host, UIButton *logo, 
 }
 
 static void WTShowNativeCaption(UIView *view, const void *key, BOOL visible) {
-    if (!view) return;
+    if (![view isKindOfClass:UIView.class]) return;
     NSNumber *saved = objc_getAssociatedObject(view, key);
     if (!visible) {
         if (!saved) objc_setAssociatedObject(view, key, @(view.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -910,6 +915,11 @@ static void WTLayoutLogo(UIButton *button) {
     WTShowNativeCaption(button.imageView, &WTLogoImageOpacityKey, NO);
 }
 
+static BOOL WTSameToolbarImage(UIImage *first, UIImage *second) {
+    return first == second || (first.CGImage && first.CGImage == second.CGImage &&
+                               first.scale == second.scale && first.imageOrientation == second.imageOrientation);
+}
+
 static void WTToolbarButton(id view, NSString *slot) {
     Class buttonClass = NSClassFromString(@"WBButton");
     if (!buttonClass || ![view isKindOfClass:buttonClass] || !WTOriginalSetButtonImage) return;
@@ -938,9 +948,11 @@ static void WTToolbarButton(id view, NSString *slot) {
         if (!WTToolbarState(slot, state)) continue;
         UIImage *current = [control imageForState:state];
         UIImage *oldReplacement = replacements[@(state)];
-        UIImage *base = oldReplacement && current == oldReplacement ? originals[@(state)] : current;
+        BOOL wasReplaced = oldReplacement && WTSameToolbarImage(current, oldReplacement);
+        UIImage *base = wasReplaced ? originals[@(state)] : current;
         UIImage *replacement = WTToolbarReplacement(control, slot, base);
-        if (current != (replacement ?: base))
+        if ((wasReplaced && replacement != oldReplacement) ||
+            (!wasReplaced && !WTSameToolbarImage(current, replacement ?: base)))
             WTApplyToolbarImage(control, @selector(setImage:forState:), base, state);
     }
 
