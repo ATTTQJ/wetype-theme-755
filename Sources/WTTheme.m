@@ -11,7 +11,7 @@
 #define WT_APP_GROUP ""
 #endif
 
-NSString *const WTVersion = @"0.2.3";
+NSString *const WTVersion = @"0.2.4";
 NSString *const WTEnabled = @"enabled";
 NSString *const WTPalette = @"palette";
 NSString *const WTRadius = @"radius";
@@ -22,6 +22,7 @@ NSString *const WTAutoReload = @"autoReload";
 NSString *const WTCustomColors = @"customColors";
 NSString *const WTFontAsset = @"fontAsset";
 NSString *const WTIconAssets = @"iconAssets";
+NSString *const WTAudioAsset = @"audioAsset";
 CFStringRef const WTReloadNotification = CFSTR("com.wetype-theme.appearance.reload." WT_APP_GROUP);
 
 NSString *const WTRevision = @"revision";
@@ -33,7 +34,7 @@ NSString *WTAcknowledgementName(NSString *revision) {
 
 NSDictionary *WTDefaults(void) {
     return @{WTEnabled:@NO, WTPalette:@(WTPaletteOriginal), WTRadius:@9, WTGap:@0, WTFont:@0, WTIcons:@0,
-             WTAutoReload:@YES, WTCustomColors:@{}, WTFontAsset:@{}, WTIconAssets:@{}};
+             WTAutoReload:@YES, WTCustomColors:@{}, WTFontAsset:@{}, WTIconAssets:@{}, WTAudioAsset:@{}};
 }
 
 NSURL *WTContainerURL(void) {
@@ -79,7 +80,7 @@ NSDictionary *WTReadSettingsWithStatus(NSString **status) {
     }
     if (status) *status = @"ok";
     NSMutableDictionary *valid = [WTDefaults() mutableCopy];
-    NSDictionary *maximum = @{WTEnabled:@1, WTPalette:@(WTPaletteOriginal), WTRadius:@14, WTGap:@3, WTFont:@2,
+    NSDictionary *maximum = @{WTEnabled:@1, WTPalette:@(WTPaletteMatte), WTRadius:@14, WTGap:@3, WTFont:@2,
                               WTIcons:@1, WTAutoReload:@1, WTLiveApply:@1};
     for (NSString *key in maximum) {
         NSNumber *number = saved[key];
@@ -88,7 +89,7 @@ NSDictionary *WTReadSettingsWithStatus(NSString **status) {
             valid[key] = number;
         }
     }
-    for (NSString *key in @[WTCustomColors, WTFontAsset, WTIconAssets]) {
+    for (NSString *key in @[WTCustomColors, WTFontAsset, WTIconAssets, WTAudioAsset]) {
         if ([saved[key] isKindOfClass:NSDictionary.class]) valid[key] = saved[key];
     }
     NSString *revision = saved[WTRevision];
@@ -130,6 +131,15 @@ UIColor *WTThemeColor(NSDictionary *settings, BOOL dark, NSString *role) {
                                           blue:[rgba[2] doubleValue] alpha:[rgba[3] doubleValue]];
     }
     NSInteger palette = [settings[WTPalette] integerValue];
+    if (palette == WTPaletteMatte) {
+        if ([role isEqualToString:@"background"]) return WTColor(dark ? 0x182430 : 0xdce7ed);
+        if ([role isEqualToString:@"text"]) return WTColor(dark ? 0xe7f0f6 : 0x1e3745);
+        if ([role isEqualToString:@"function"])
+            return [WTColor(dark ? 0x9abbce : 0x54788b) colorWithAlphaComponent:dark ? 0.15 : 0.10];
+        if ([role isEqualToString:@"pressed"])
+            return WTColor(dark ? 0x557589 : 0xa9c6d4);
+        return [WTColor(dark ? 0x89a6b8 : 0xffffff) colorWithAlphaComponent:dark ? 0.32 : 0.76];
+    }
     if (palette == WTPaletteOriginal || [role isEqualToString:@"background"]) return nil;
     if ([role isEqualToString:@"text"]) return WTIconColor(palette, dark);
     return WTKeyColor(palette, dark, [role isEqualToString:@"function"], [role isEqualToString:@"pressed"]);

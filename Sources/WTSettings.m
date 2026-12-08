@@ -8,6 +8,7 @@
 @property(nonatomic, strong) NSMutableDictionary *values;
 @property(nonatomic, weak) UIButton *entryButton;
 @property(nonatomic, strong) UITextField *previewField;
+@property(nonatomic, weak) UIDocumentPickerViewController *audioPicker;
 @property(nonatomic, strong) UILabel *reloadStatus;
 @property(nonatomic) int acknowledgementToken;
 @property(nonatomic, copy) NSString *waitingRevision;
@@ -49,7 +50,7 @@
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 5; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@1, @2, @6, @4, @1][section] integerValue];
+    return [@[@1, @2, @7, @4, @1][section] integerValue];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -64,7 +65,7 @@
 }
 
 - (NSArray<NSString *> *)optionsForKey:(NSString *)key {
-    if ([key isEqualToString:WTPalette]) return @[@"石墨", @"雾蓝", @"松绿", @"输入法默认"];
+    if ([key isEqualToString:WTPalette]) return @[@"石墨", @"雾蓝", @"松绿", @"输入法默认", @"雾面蓝灰"];
     if ([key isEqualToString:WTFont]) return @[@"输入法默认", @"系统中等", @"系统圆体"];
     return @[@"原有图标", @"系统符号"];
 }
@@ -124,7 +125,7 @@
     cell.textLabel.adjustsFontForContentSizeCategory = YES;
     cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
     if (path.section == 2) {
-        cell.textLabel.text = @[@"启用主题", @"配色预设", @"自定义配色", @"字体", @"图标预设", @"自定义图标"][path.row];
+        cell.textLabel.text = @[@"启用主题", @"配色预设", @"自定义配色", @"字体", @"图标预设", @"自定义图标", @"按键音"][path.row];
         if (path.row == 0) {
             cell.accessoryView = [self switchForKey:WTEnabled title:cell.textLabel.text];
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
@@ -134,6 +135,7 @@
             if (path.row == 3) cell.detailTextLabel.text = self.values[WTFontAsset][@"name"] ?:
                 [self optionsForKey:WTFont][[self.values[WTFont] integerValue]];
             if (path.row == 4) cell.detailTextLabel.text = [self optionsForKey:WTIcons][[self.values[WTIcons] integerValue]];
+            if (path.row == 6) cell.detailTextLabel.text = self.values[WTAudioAsset][@"name"] ?: @"输入法原声";
         }
     } else if (path.section == 1) {
         NSString *key = path.row == 0 ? WTRadius : WTGap;
@@ -333,14 +335,47 @@
     [self presentViewController:picker animated:YES completion:nil];
 }
 
+- (void)showClickSoundOptionsFrom:(UITableViewCell *)cell {
+    UIAlertController *options = [UIAlertController alertControllerWithTitle:@"按键音"
+        message:@"使用键盘时，请打开微信输入法的按键音和 iOS 的「允许完全访问」。"
+        preferredStyle:UIAlertControllerStyleActionSheet];
+    [options addAction:[UIAlertAction actionWithTitle:@"从文件导入" style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *action) {
+            UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
+                initForOpeningContentTypes:@[UTTypeAudio] asCopy:YES];
+            picker.delegate = self;
+            self.audioPicker = picker;
+            [self presentViewController:picker animated:YES completion:nil];
+        }]];
+    NSDictionary *asset = self.values[WTAudioAsset];
+    if (asset.count) {
+        [options addAction:[UIAlertAction actionWithTitle:@"试听当前音效" style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *action) {
+                if (!WTPreviewClickSound(asset)) [self showError:@"音效播放失败" error:nil];
+            }]];
+        [options addAction:[UIAlertAction actionWithTitle:@"恢复输入法原声" style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *action) {
+                NSMutableDictionary *next = [self.values mutableCopy];
+                next[WTAudioAsset] = @{};
+                if ([self save:next]) WTPrepareClickSound(nil);
+                else [self showError:@"音效保存失败" error:nil];
+            }]];
+    }
+    [options addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    options.popoverPresentationController.sourceView = cell;
+    options.popoverPresentationController.sourceRect = cell.bounds;
+    [self presentViewController:options animated:YES completion:nil];
+}
+
 - (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     if (urls.count != 1) return;
+    BOOL isSound = picker == self.audioPicker;
     NSError *error = nil;
-    NSDictionary *asset = WTImportThemeAsset(urls.firstObject, YES, &error);
-    if (!asset) { [self showError:@"字体导入失败" error:error]; return; }
+    NSDictionary *asset = WTImportThemeAsset(urls.firstObject, isSound ? WTAssetAudio : WTAssetFont, &error);
+    if (!asset) { [self showError:isSound ? @"音效导入失败" : @"字体导入失败" error:error]; return; }
     NSMutableDictionary *next = [self.values mutableCopy];
-    next[WTFontAsset] = asset;
-    if (![self save:next]) [self showError:@"字体保存失败" error:nil];
+    next[isSound ? WTAudioAsset : WTFontAsset] = asset;
+    if (![self save:next]) [self showError:isSound ? @"音效保存失败" : @"字体保存失败" error:nil];
 }
 
 - (void)choosePreset:(NSString *)key from:(UITableViewCell *)cell {
@@ -401,7 +436,9 @@
         [tableView scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]
                          atScrollPosition:UITableViewScrollPositionTop animated:YES];
     } else if (path.section == 2) {
-        if (path.row == 2 || path.row == 5) {
+        if (path.row == 6) {
+            [self showClickSoundOptionsFrom:[tableView cellForRowAtIndexPath:path]];
+        } else if (path.row == 2 || path.row == 5) {
             __weak WTSettingsController *weakSelf = self;
             UITableViewController *details = WTDetailsController(path.row == 5, self.values,
                 ^BOOL(NSDictionary *values) { return [weakSelf save:values]; });

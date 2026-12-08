@@ -302,6 +302,10 @@ static void WTReloadKeyboard(NSString *trigger, BOOL liveOnly) {
         return;
     }
 
+    UIViewController *controller = WTKeyboardController;
+    BOOL fullAccess = [controller isKindOfClass:UIInputViewController.class] &&
+                      ((UIInputViewController *)controller).hasFullAccess;
+    WTPrepareClickSound(fullAccess ? snapshot[WTAudioAsset] : nil);
     BOOL reused = WTLastAppliedRoot == root && [WTLastAppliedSettings isEqual:snapshot];
     NSUInteger keys = WTLastAppliedKeyCount;
     if (!reused) {
@@ -316,11 +320,8 @@ static void WTReloadKeyboard(NSString *trigger, BOOL liveOnly) {
     }
     uint32_t acknowledgement = keys && revision ? notify_post(WTAcknowledgementName(revision).UTF8String) : 0;
     if (!reused || acknowledgement != NOTIFY_STATUS_OK) {
-        UIViewController *controller = WTKeyboardController;
-        NSInteger fullAccess = [controller isKindOfClass:UIInputViewController.class] ?
-            ((UIInputViewController *)controller).hasFullAccess : -1;
-        WTLog(@"%@ read=%@ visible=1 full_access=%ld keys=%lu enabled=%d radius=%@ gap=%@ revision=%@ ack=%@",
-              trigger, readStatus, (long)fullAccess, (unsigned long)keys, WTOn(), snapshot[WTRadius],
+        WTLog(@"%@ read=%@ visible=1 full_access=%d keys=%lu enabled=%d radius=%@ gap=%@ revision=%@ ack=%@",
+              trigger, readStatus, fullAccess, (unsigned long)keys, WTOn(), snapshot[WTRadius],
               snapshot[WTGap], revision ?: @"none",
               keys && revision ? @(acknowledgement).description : @"skipped");
     }
@@ -375,6 +376,7 @@ static void WTKeyboardDidDisappear(id controller, SEL selector, BOOL animated) {
     WTOriginalDidDisappear(controller, selector, animated);
     if (WTKeyboardController != controller) return;
     WTStopObservingSettings();
+    WTPrepareClickSound(nil);
     WTLastAppliedRoot = nil;
     WTInputRoot = nil;
     WTLog(@"keyboard disappeared");
@@ -411,6 +413,7 @@ void WTInstallKeyboardTheme(void) {
         NSSelectorFromString(@"updateButtonsAppearance"), (IMP)WTToolbarAppearance, 'v', 2);
     WTOriginalInputLayout = (void (*)(id, SEL))WTReplaceMethod(NSClassFromString(@"WBMainInputView"),
         @selector(layoutSubviews), (IMP)WTInputLayout, 'v', 2);
+    WTInstallClickSound();
     static int reloadToken;
     NSString *notification = (__bridge NSString *)WTReloadNotification;
     uint32_t status = notify_register_dispatch(notification.UTF8String, &reloadToken, dispatch_get_main_queue(),

@@ -1,4 +1,5 @@
 #import "WTTheme.h"
+#import <AudioToolbox/AudioToolbox.h>
 #import <CoreText/CoreText.h>
 #import <ImageIO/ImageIO.h>
 
@@ -22,12 +23,12 @@ static NSURL *WTAssetDirectory(void) {
     return [WTContainerURL() URLByAppendingPathComponent:@"WeTypeThemeAssets" isDirectory:YES];
 }
 
-static NSURL *WTAssetURL(id asset) {
+NSURL *WTAssetURL(id asset) {
     if (![asset isKindOfClass:NSDictionary.class]) return nil;
     id filename = asset[@"file"];
     if (![filename isKindOfClass:NSString.class] || [filename length] > 48) return nil;
     if (![[NSUUID alloc] initWithUUIDString:[filename stringByDeletingPathExtension]]) return nil;
-    if (![@[@"png", @"otf", @"ttf"] containsObject:[filename pathExtension]]) return nil;
+    if (![@[@"png", @"otf", @"ttf", @"aif", @"wav", @"caf"] containsObject:[filename pathExtension]]) return nil;
     return [WTAssetDirectory() URLByAppendingPathComponent:filename isDirectory:NO];
 }
 
@@ -64,7 +65,25 @@ static void WTAssetError(NSError **error, NSString *message) {
                                         userInfo:@{NSLocalizedDescriptionKey:message}];
 }
 
-NSDictionary *WTImportThemeAsset(NSURL *source, BOOL font, NSError **error) {
+static BOOL WTValidateClickFile(NSURL *url) {
+    AudioFileID audio = NULL;
+    if (AudioFileOpenURL((__bridge CFURLRef)url, kAudioFileReadPermission, 0, &audio) != noErr) return NO;
+    AudioStreamBasicDescription format = {0};
+    Float64 duration = 0;
+    UInt32 formatSize = sizeof(format);
+    UInt32 durationSize = sizeof(duration);
+    BOOL valid = AudioFileGetProperty(audio, kAudioFilePropertyDataFormat, &formatSize, &format) == noErr &&
+                 AudioFileGetProperty(audio, kAudioFilePropertyEstimatedDuration, &durationSize, &duration) == noErr &&
+                 (format.mFormatID == kAudioFormatLinearPCM || format.mFormatID == kAudioFormatAppleIMA4) &&
+                 format.mChannelsPerFrame >= 1 && format.mChannelsPerFrame <= 2 &&
+                 duration > 0 && duration <= 1.0;
+    AudioFileClose(audio);
+    return valid;
+}
+
+NSDictionary *WTImportThemeAsset(NSURL *source, WTAssetKind kind, NSError **error) {
+    BOOL font = kind == WTAssetFont;
+    BOOL sound = kind == WTAssetAudio;
     NSURL *directory = WTAssetDirectory();
     if (!directory) {
         WTAssetError(error, @"当前签名未提供主题共享容器。");
@@ -75,15 +94,23 @@ NSDictionary *WTImportThemeAsset(NSURL *source, BOOL font, NSError **error) {
         WTAssetError(error, @"请选用 TTF 或 OTF 字体。");
         return nil;
     }
+    if (sound && ![@[@"aiff", @"aif", @"wav", @"caf"] containsObject:extension]) {
+        WTAssetError(error, @"请选用 AIFF、WAV 或 CAF 文件。");
+        return nil;
+    }
     BOOL scoped = [source startAccessingSecurityScopedResource];
     NSNumber *fileSize = nil;
     BOOL hasSize = [source getResourceValue:&fileSize forKey:NSURLFileSizeKey error:error];
-    NSUInteger limit = font ? 32 * 1024 * 1024 : 12 * 1024 * 1024;
+    NSUInteger limit = sound ? 1024 * 1024 : font ? 32 * 1024 * 1024 : 12 * 1024 * 1024;
     NSData *data = nil;
     if (hasSize && fileSize.unsignedLongLongValue > limit) {
-        WTAssetError(error, font ? @"字体文件超过 32 MB。" : @"图标文件超过 12 MB。");
+        WTAssetError(error, sound ? @"音效文件超过 1 MB。" : font ? @"字体文件超过 32 MB。" : @"图标文件超过 12 MB。");
     } else if (hasSize) {
-        data = [NSData dataWithContentsOfURL:source options:NSDataReadingMappedIfSafe error:error];
+        if (sound && !WTValidateClickFile(source)) {
+            WTAssetError(error, @"请使用 1 秒以内的 PCM 或 IMA4 短音效。");
+        } else {
+            data = [NSData dataWithContentsOfURL:source options:sound ? 0 : NSDataReadingMappedIfSafe error:error];
+        }
     }
     if (scoped) [source stopAccessingSecurityScopedResource];
     if (!data) return nil;
@@ -92,14 +119,16 @@ NSDictionary *WTImportThemeAsset(NSURL *source, BOOL font, NSError **error) {
         return nil;
     }
     NSString *postScript = font ? WTPostScriptName(data) : nil;
-    if (!font) data = WTNormalizeIcon(data);
+    if (kind == WTAssetIcon) data = WTNormalizeIcon(data);
     if ((font && !postScript.length) || !data.length) {
         WTAssetError(error, font ? @"无法读取这个字体。" : @"无法读取这个图标。");
         return nil;
     }
     if (![NSFileManager.defaultManager createDirectoryAtURL:directory
                                  withIntermediateDirectories:YES attributes:nil error:error]) return nil;
-    NSString *filename = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:font ? extension : @"png"];
+    if (sound && [extension isEqual:@"aiff"]) extension = @"aif";
+    NSString *filename = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:
+                          kind == WTAssetIcon ? @"png" : extension];
     NSURL *destination = [directory URLByAppendingPathComponent:filename];
     if (![data writeToURL:destination options:NSDataWritingAtomic error:error]) return nil;
     return @{@"file":filename, @"name":source.lastPathComponent ?: filename,

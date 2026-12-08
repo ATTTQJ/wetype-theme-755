@@ -149,7 +149,7 @@
 - (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     if (urls.count != 1) return;
     NSError *error = nil;
-    NSDictionary *asset = WTImportThemeAsset(urls.firstObject, NO, &error);
+    NSDictionary *asset = WTImportThemeAsset(urls.firstObject, WTAssetIcon, &error);
     if (asset) {
         [self storeValue:asset group:WTIconAssets key:self.selectedKey];
     } else {

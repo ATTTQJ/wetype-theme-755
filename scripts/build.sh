@@ -16,7 +16,7 @@ xcrun --sdk iphoneos clang \
   "-DWT_APP_GROUP=\"$group\"" \
   -Wl,-install_name,@rpath/WeTypeTheme.dylib \
   -framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics \
-  -framework CoreText -framework ImageIO -framework UniformTypeIdentifiers \
+  -framework CoreText -framework ImageIO -framework UniformTypeIdentifiers -framework AudioToolbox \
   Sources/*.m \
   -o dist/WeTypeTheme.dylib
 
