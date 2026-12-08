@@ -1,6 +1,8 @@
 #import "WTTheme.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#import <notify.h>
+#import <sys/stat.h>
 
 static NSDictionary *WTCurrent;
 static __weak UIViewController *WTKeyboardController;
@@ -8,7 +10,12 @@ static void (*WTOriginalKeyboardAppear)(id, SEL, BOOL);
 static void (*WTOriginalKeyLayout)(id, SEL);
 static void (*WTOriginalToolbarAppearance)(id, SEL);
 static void (*WTOriginalInputLayout)(id, SEL);
-static CGFloat (*WTOriginalRadius)(id, SEL);
+static char WTNativeRadiusKey;
+static __weak UIView *WTInputRoot;
+static NSTimer *WTVisibleTimer;
+static void (*WTOriginalDidAppear)(id, SEL, BOOL);
+static void WTObserveVisibleSettings(void);
+static void WTReloadKeyboard(void);
 static id (*WTOriginalBackground)(id, SEL);
 static id (*WTOriginalTint)(id, SEL);
 static id (*WTOriginalMainFont)(id, SEL);
@@ -92,11 +99,6 @@ static UIFont *WTCandidateFont(id view, SEL selector) {
     return WTOn() ? WTThemeFont(WTCurrent, original) : original;
 }
 
-static CGFloat WTKeyRadius(id item, SEL selector) {
-    CGFloat original = WTOriginalRadius(item, selector);
-    return WTOn() ? [WTCurrent[WTRadius] doubleValue] : original;
-}
-
 static UIImage *WTSymbol(NSString *name, CGSize size, UIColor *color) {
     if (!name.length || size.width < 4 || size.height < 4) return nil;
     CGFloat pointSize = MIN(size.width, size.height);
@@ -155,6 +157,15 @@ static void WTKeyLayout(id key, SEL selector) {
     id candidate = WTObject(key, NSSelectorFromString(@"backgroundLayer"));
     if (![candidate isKindOfClass:CALayer.class]) return;
     CALayer *layer = candidate;
+    NSNumber *nativeRadius = objc_getAssociatedObject(layer, &WTNativeRadiusKey);
+    if (WTOn()) {
+        if (!nativeRadius) objc_setAssociatedObject(layer, &WTNativeRadiusKey, @(layer.cornerRadius),
+                                                    OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        layer.cornerRadius = [WTCurrent[WTRadius] doubleValue];
+    } else if (nativeRadius) {
+        layer.cornerRadius = nativeRadius.doubleValue;
+        objc_setAssociatedObject(layer, &WTNativeRadiusKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     CAShapeLayer *mask = objc_getAssociatedObject(layer, &WTMaskKey);
     CGFloat gap = WTOn() ? [WTCurrent[WTGap] doubleValue] : 0;
     if (gap == 0) {
@@ -216,6 +227,11 @@ static void WTToolbarAppearance(id bar, SEL selector) {
 
 static void WTInputLayout(UIView *view, SEL selector) {
     WTOriginalInputLayout(view, selector);
+    if (view.window && WTInputRoot != view) {
+        WTInputRoot = view;
+        WTObserveVisibleSettings();
+        dispatch_async(dispatch_get_main_queue(), ^{ WTReloadKeyboard(); });
+    }
     WTToolbarButton(WTObject(view, NSSelectorFromString(@"logoButton")), @"brand", nil);
     id base = objc_getAssociatedObject(view, &WTBaseBackgroundKey);
     NSString *background = WTDark(view) ? @"dark.background" : @"light.background";
@@ -229,46 +245,100 @@ static void WTInputLayout(UIView *view, SEL selector) {
     }
 }
 
-static void WTRefreshView(UIView *view) {
-    Class key = NSClassFromString(@"WBKeyView");
-    Class bar = NSClassFromString(@"WBFunctionToolBar");
-    SEL update = [view isKindOfClass:key] ? NSSelectorFromString(@"setNeedsUpdateAppearance") :
-                 [view isKindOfClass:bar] ? NSSelectorFromString(@"updateButtonsAppearance") : NULL;
-    if (update && [view respondsToSelector:update]) {
-        IMP implementation = [view methodForSelector:update];
-        ((void (*)(id, SEL))implementation)(view, update);
+static void WTUpdateAppearance(UIView *view, NSString *name) {
+    SEL selector = NSSelectorFromString(name);
+    if ([view respondsToSelector:selector]) {
+        ((void (*)(id, SEL))[view methodForSelector:selector])(view, selector);
+    }
+}
+
+static NSUInteger WTRefreshView(UIView *view) {
+    BOOL key = [view isKindOfClass:NSClassFromString(@"WBKeyView")];
+    if (key) {
+        WTUpdateAppearance(view, @"setNeedsUpdateAppearance");
+        WTUpdateAppearance(view, @"setNeedsUpdateTitleFont");
+        WTUpdateAppearance(view, @"setNeedsUpdateImage");
+    } else if ([view isKindOfClass:NSClassFromString(@"WBFunctionToolBar")]) {
+        WTUpdateAppearance(view, @"updateButtonsAppearance");
     }
     [view setNeedsLayout];
-    for (UIView *child in view.subviews) WTRefreshView(child);
+    NSUInteger keys = key ? 1 : 0;
+    for (UIView *child in view.subviews) keys += WTRefreshView(child);
+    return keys;
+}
+
+static void WTApplyKeyboard(NSDictionary *snapshot) {
+    WTCurrent = snapshot;
+    UIView *root = WTInputRoot.window ? WTInputRoot : WTKeyboardController.viewIfLoaded;
+    if (!root.window) return;
+    [root layoutIfNeeded];
+    NSUInteger keys = WTRefreshView(root);
+    [root layoutIfNeeded];
+    NSString *revision = WTCurrent[WTRevision];
+    NSLog(@"[WeTypeTheme 0.2.1] keyboard refresh: group=%d enabled=%d keys=%lu revision=%@",
+          WTStoreAvailable(), WTOn(), (unsigned long)keys, revision);
+    if (keys && revision) notify_post(WTAcknowledgementName(revision).UTF8String);
 }
 
 static void WTReloadKeyboard(void) {
-    WTCurrent = WTReadSettings();
-    UIView *keyboard = WTKeyboardController.viewIfLoaded;
-    if (!keyboard) return;
-    WTRefreshView(keyboard);
-    [keyboard layoutIfNeeded];
-    NSLog(@"[WeTypeTheme 0.2] keyboard appearance reloaded");
+    WTApplyKeyboard(WTReadSettings());
+}
+
+// A visible extension can also notice an atomic settings replacement after a missed notification.
+static void WTObserveVisibleSettings(void) {
+    if (WTVisibleTimer) return;
+    NSURL *url = WTSettingsURL();
+    if (!url) return;
+    __block ino_t previousFile = 0;
+    __block struct timespec previousTime = {0};
+    WTVisibleTimer = [NSTimer scheduledTimerWithTimeInterval:0.75 repeats:YES block:^(NSTimer *timer) {
+        if (!WTInputRoot.window && !WTKeyboardController.viewIfLoaded.window) {
+            [timer invalidate];
+            WTVisibleTimer = nil;
+            return;
+        }
+        struct stat info;
+        if (stat(url.fileSystemRepresentation, &info)) return;
+        if (info.st_ino == previousFile && info.st_mtimespec.tv_sec == previousTime.tv_sec &&
+            info.st_mtimespec.tv_nsec == previousTime.tv_nsec) return;
+        previousFile = info.st_ino;
+        previousTime = info.st_mtimespec;
+        NSDictionary *saved = WTReadSettings();
+        if ([saved[WTLiveApply] boolValue] && ![saved[WTRevision] isEqual:WTCurrent[WTRevision]])
+            WTApplyKeyboard(saved);
+    }];
+    WTVisibleTimer.tolerance = 0.15;
 }
 
 static void WTOnReload(CFNotificationCenterRef center, void *observer, CFStringRef name,
                        const void *object, CFDictionaryRef userInfo) {
-    dispatch_async(dispatch_get_main_queue(), ^{ WTReloadKeyboard(); });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSDictionary *saved = WTReadSettings();
+        if ([saved[WTLiveApply] boolValue]) WTApplyKeyboard(saved);
+    });
 }
 
 static void WTKeyboardAppear(id controller, SEL selector, BOOL animated) {
-    NSDictionary *previous = WTCurrent;
     WTKeyboardController = controller;
     WTCurrent = WTReadSettings();
     WTOriginalKeyboardAppear(controller, selector, animated);
-    if (![previous isEqual:WTCurrent]) WTRefreshView(WTKeyboardController.viewIfLoaded);
+}
+
+static void WTKeyboardDidAppear(id controller, SEL selector, BOOL animated) {
+    WTOriginalDidAppear(controller, selector, animated);
+    WTKeyboardController = controller;
+    WTObserveVisibleSettings();
+    WTReloadKeyboard();
 }
 
 void WTInstallKeyboardTheme(void) {
     WTOriginalKeyboardAppear = (void (*)(id, SEL, BOOL))WTReplaceMethod(
         NSClassFromString(@"WBInputViewController"), @selector(viewWillAppear:),
         (IMP)WTKeyboardAppear, 'v', 3);
-    if (!WTOriginalKeyboardAppear) return;
+    WTOriginalDidAppear = (void (*)(id, SEL, BOOL))WTReplaceMethod(
+        NSClassFromString(@"WBInputViewController"), @selector(viewDidAppear:),
+        (IMP)WTKeyboardDidAppear, 'v', 3);
+    WTCurrent = WTReadSettings();
     Class key = NSClassFromString(@"WBKeyView");
     WTOriginalKeyLayout = (void (*)(id, SEL))WTReplaceMethod(key, @selector(layoutSubviews),
                                                             (IMP)WTKeyLayout, 'v', 2);
@@ -284,8 +354,7 @@ void WTInstallKeyboardTheme(void) {
                                                      (IMP)WTKeyIcon, '@', 2);
     WTOriginalCandidateFont = (id (*)(id, SEL))WTReplaceMethod(NSClassFromString(@"WBSplitCandidateView"),
         NSSelectorFromString(@"syllablesViewItemFont"), (IMP)WTCandidateFont, '@', 2);
-    WTOriginalRadius = (CGFloat (*)(id, SEL))WTReplaceMethod(NSClassFromString(@"WBKeyViewItem"),
-        @selector(cornerRadius), (IMP)WTKeyRadius, 'd', 2);
+
     WTOriginalToolbarAppearance = (void (*)(id, SEL))WTReplaceMethod(NSClassFromString(@"WBFunctionToolBar"),
         NSSelectorFromString(@"updateButtonsAppearance"), (IMP)WTToolbarAppearance, 'v', 2);
     WTOriginalInputLayout = (void (*)(id, SEL))WTReplaceMethod(NSClassFromString(@"WBMainInputView"),

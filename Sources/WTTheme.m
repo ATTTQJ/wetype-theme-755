@@ -22,6 +22,13 @@ NSString *const WTFontAsset = @"fontAsset";
 NSString *const WTIconAssets = @"iconAssets";
 CFStringRef const WTReloadNotification = CFSTR("com.wetype-theme.appearance.reload." WT_APP_GROUP);
 
+NSString *const WTRevision = @"revision";
+NSString *const WTLiveApply = @"applyWhileVisible";
+
+NSString *WTAcknowledgementName(NSString *revision) {
+    return [(__bridge NSString *)WTReloadNotification stringByAppendingFormat:@".applied.%@", revision];
+}
+
 NSDictionary *WTDefaults(void) {
     return @{WTEnabled:@NO, WTPalette:@1, WTRadius:@9, WTGap:@0, WTFont:@0, WTIcons:@0,
              WTAutoReload:@YES, WTCustomColors:@{}, WTFontAsset:@{}, WTIconAssets:@{}};
@@ -33,7 +40,7 @@ NSURL *WTContainerURL(void) {
     return [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
 }
 
-static NSURL *WTSettingsURL(void) {
+NSURL *WTSettingsURL(void) {
     return [WTContainerURL() URLByAppendingPathComponent:@"WeTypeTheme-v1.plist" isDirectory:NO];
 }
 
@@ -52,7 +59,7 @@ NSDictionary *WTReadSettings(void) {
     if (![saved isKindOfClass:NSDictionary.class]) return WTDefaults();
     NSMutableDictionary *valid = [WTDefaults() mutableCopy];
     NSDictionary *maximum = @{WTEnabled:@1, WTPalette:@2, WTRadius:@14, WTGap:@3, WTFont:@2,
-                              WTIcons:@1, WTAutoReload:@1};
+                              WTIcons:@1, WTAutoReload:@1, WTLiveApply:@1};
     for (NSString *key in maximum) {
         NSNumber *number = saved[key];
         if ([number isKindOfClass:NSNumber.class] && isfinite(number.doubleValue) &&
@@ -62,6 +69,10 @@ NSDictionary *WTReadSettings(void) {
     }
     for (NSString *key in @[WTCustomColors, WTFontAsset, WTIconAssets]) {
         if ([saved[key] isKindOfClass:NSDictionary.class]) valid[key] = saved[key];
+    }
+    NSString *revision = saved[WTRevision];
+    if ([revision isKindOfClass:NSString.class] && [[NSUUID alloc] initWithUUIDString:revision]) {
+        valid[WTRevision] = revision;
     }
     return [valid copy];
 }
@@ -182,13 +193,13 @@ static void WTInitialize(void) {
     @autoreleasepool {
         NSString *identifier = WTExecutableUUID();
         if ([identifier isEqualToString:@"62ec1123-d4e8-3bb1-8492-d6401f7cb849"]) {
-            NSLog(@"[WeTypeTheme 0.2] loaded in wxkb");
+            NSLog(@"[WeTypeTheme 0.2.1] loaded in wxkb");
             WTInstallAppEntry();
         } else if ([identifier isEqualToString:@"ad7af39b-5998-3eb3-895e-0cc0d79fa87e"]) {
-            NSLog(@"[WeTypeTheme 0.2] loaded in wxkb_plugin");
+            NSLog(@"[WeTypeTheme 0.2.1] loaded in wxkb_plugin");
             WTInstallKeyboardTheme();
         } else {
-            NSLog(@"[WeTypeTheme 0.2] unsupported executable UUID: %@", identifier ?: @"unavailable");
+            NSLog(@"[WeTypeTheme 0.2.1] unsupported executable UUID: %@", identifier ?: @"unavailable");
         }
     }
 }

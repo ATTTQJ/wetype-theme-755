@@ -1,22 +1,27 @@
 #import "WTTheme.h"
 #import <math.h>
+#import <notify.h>
 #import <objc/runtime.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-@interface WTSettingsController : UITableViewController <UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate>
+@interface WTSettingsController : UITableViewController <UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate, UITextFieldDelegate>
 @property(nonatomic, strong) NSMutableDictionary *values;
 @property(nonatomic, weak) UIButton *entryButton;
-@property(nonatomic) BOOL previewNineKey;
-@property(nonatomic) NSInteger previewAppearance;
-@property(nonatomic, weak) UIView *board;
-@property(nonatomic, weak) UIStackView *previewStack;
+@property(nonatomic, strong) UITextField *previewField;
+@property(nonatomic, strong) UILabel *reloadStatus;
+@property(nonatomic) int acknowledgementToken;
+@property(nonatomic, copy) NSString *waitingRevision;
+@property(nonatomic, strong) NSTimer *shapeSaveTimer;
 @end
 
 @implementation WTSettingsController
 
 - (instancetype)init {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
-    if (self) _values = [WTReadSettings() mutableCopy];
+    if (self) {
+        _values = [WTReadSettings() mutableCopy];
+        _acknowledgementToken = NOTIFY_TOKEN_INVALID;
+    }
     return self;
 }
 
@@ -26,6 +31,10 @@
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                                                      target:self action:@selector(close)];
+}
+
+- (void)dealloc {
+    if (_acknowledgementToken != NOTIFY_TOKEN_INVALID) notify_cancel(_acknowledgementToken);
 }
 
 - (void)close {
@@ -49,7 +58,7 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 2 && !WTStoreAvailable()) return @"当前签名缺少可用的主题共享容器。";
-    if (section == 1) return @"间距调整键帽的可见边缘，预览随拖动更新。";
+    if (section == 1) return @"间距调整键帽的可见边缘。";
     if (section == 3) return @"重载会刷新键盘外观。下次调出键盘时也会读取最新设置。";
     return nil;
 }
@@ -60,49 +69,43 @@
     return @[@"原有图标", @"系统符号"];
 }
 
-- (void)refreshPreview {
-    if (!self.previewStack) return;
-    [self.board removeFromSuperview];
-    BOOL dark = self.previewAppearance == 2 || (self.previewAppearance == 0 &&
-        self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-    UIView *board = WTKeyboardPreview(self.values, dark, self.previewNineKey);
-    [self.previewStack addArrangedSubview:board];
-    self.board = board;
-}
-
 - (UITableViewCell *)previewCell {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    UIStackView *stack = [UIStackView new];
+    if (!self.previewField) {
+        self.previewField = [UITextField new];
+        self.previewField.placeholder = @"点此试用真实键盘";
+        self.previewField.borderStyle = UITextBorderStyleRoundedRect;
+        self.previewField.returnKeyType = UIReturnKeyDone;
+        self.previewField.delegate = self;
+        self.previewField.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+        self.previewField.adjustsFontForContentSizeCategory = YES;
+        self.reloadStatus = [UILabel new];
+        self.reloadStatus.numberOfLines = 0;
+        self.reloadStatus.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+        self.reloadStatus.adjustsFontForContentSizeCategory = YES;
+        self.reloadStatus.textColor = UIColor.secondaryLabelColor;
+        self.reloadStatus.text = @"使用地球键选中微信输入法，可在试打时调整外观。";
+    }
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[self.previewField, self.reloadStatus]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 8;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
-    for (NSInteger i = 0; i < 2; i++) {
-        NSArray *items = i == 0 ? @[@"26 键", @"九宫格"] : @[@"跟随系统", @"浅色", @"深色"];
-        UISegmentedControl *control = [[UISegmentedControl alloc] initWithItems:items];
-        control.tag = i;
-        control.accessibilityLabel = i == 0 ? @"预览键盘布局" : @"预览外观";
-        control.selectedSegmentIndex = i == 0 ? self.previewNineKey : self.previewAppearance;
-        [control addTarget:self action:@selector(previewSelection:) forControlEvents:UIControlEventValueChanged];
-        [stack addArrangedSubview:control];
-    }
     [cell.contentView addSubview:stack];
     UILayoutGuide *margins = cell.contentView.layoutMarginsGuide;
     [NSLayoutConstraint activateConstraints:@[
         [stack.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
         [stack.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
         [stack.topAnchor constraintEqualToAnchor:margins.topAnchor],
-        [stack.bottomAnchor constraintEqualToAnchor:margins.bottomAnchor]
+        [stack.bottomAnchor constraintEqualToAnchor:margins.bottomAnchor],
+        [self.previewField.heightAnchor constraintGreaterThanOrEqualToConstant:44]
     ]];
-    self.previewStack = stack;
-    [self refreshPreview];
     return cell;
 }
 
-- (void)previewSelection:(UISegmentedControl *)sender {
-    if (sender.tag == 0) self.previewNineKey = sender.selectedSegmentIndex != 0;
-    else self.previewAppearance = sender.selectedSegmentIndex;
-    [self refreshPreview];
+- (BOOL)textFieldShouldReturn:(UITextField *)field {
+    [field resignFirstResponder];
+    return YES;
 }
 
 - (UISwitch *)switchForKey:(NSString *)key title:(NSString *)title {
@@ -134,16 +137,15 @@
         }
     } else if (path.section == 1) {
         NSString *key = path.row == 0 ? WTRadius : WTGap;
-        cell.textLabel.text = path.row == 0 ? @"键帽圆角" : @"键帽间距";
+        NSString *title = path.row == 0 ? @"键帽圆角" : @"键帽间距";
         UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 116, 44)];
-        slider.accessibilityLabel = cell.textLabel.text;
+        slider.accessibilityLabel = title;
         slider.tag = path.row;
         slider.minimumValue = 0;
         slider.maximumValue = path.row == 0 ? 14 : 3;
         slider.value = [self.values[key] floatValue];
         slider.continuous = YES;
         slider.enabled = WTStoreAvailable();
-        [slider.widthAnchor constraintEqualToConstant:116].active = YES;
         UILabel *number = [UILabel new];
         number.tag = 112;
         number.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightRegular];
@@ -152,14 +154,35 @@
         number.text = [NSString stringWithFormat:@"%.0f pt", slider.value];
         slider.accessibilityValue = number.text;
         [number.widthAnchor constraintGreaterThanOrEqualToConstant:42].active = YES;
-        UIStackView *accessory = [[UIStackView alloc] initWithArrangedSubviews:@[slider, number]];
-        accessory.frame = CGRectMake(0, 0, 164, 44);
+        UIButton *reset = [UIButton buttonWithType:UIButtonTypeSystem];
+        [reset setTitle:@"重置" forState:UIControlStateNormal];
+        reset.accessibilityLabel = [NSString stringWithFormat:@"重置%@为 %@ pt", title, WTDefaults()[key]];
+        reset.tag = path.row;
+        reset.enabled = WTStoreAvailable();
+        [reset.widthAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+        [reset.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+        [reset addTarget:self action:@selector(resetShape:) forControlEvents:UIControlEventTouchUpInside];
+        UILabel *label = [UILabel new];
+        label.text = title;
+        label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+        label.adjustsFontForContentSizeCategory = YES;
+        UIStackView *accessory = [[UIStackView alloc] initWithArrangedSubviews:@[slider, number, reset]];
         accessory.alignment = UIStackViewAlignmentCenter;
         accessory.spacing = 6;
         [slider addTarget:self action:@selector(sliderChanged:) forControlEvents:UIControlEventValueChanged];
         [slider addTarget:self action:@selector(sliderFinished:) forControlEvents:
             (UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
-        cell.accessoryView = accessory;
+        UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[label, accessory]];
+        stack.axis = UILayoutConstraintAxisVertical;
+        stack.translatesAutoresizingMaskIntoConstraints = NO;
+        [cell.contentView addSubview:stack];
+        UILayoutGuide *margins = cell.contentView.layoutMarginsGuide;
+        [NSLayoutConstraint activateConstraints:@[
+            [stack.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+            [stack.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
+            [stack.topAnchor constraintEqualToAnchor:margins.topAnchor],
+            [stack.bottomAnchor constraintEqualToAnchor:margins.bottomAnchor]
+        ]];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
     } else if (path.section == 3) {
         cell.textLabel.text = path.row == 0 ? @"保存后自动重载" : @"立即重载键盘";
@@ -183,17 +206,78 @@
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (BOOL)save:(NSDictionary *)next {
+- (void)reloadControls {
+    NSIndexSet *sections = [NSIndexSet indexSetWithIndexesInRange:NSMakeRange(1, 4)];
+    [self.tableView reloadSections:sections withRowAnimation:UITableViewRowAnimationNone];
+}
+
+- (void)stopWaiting {
+    if (self.acknowledgementToken != NOTIFY_TOKEN_INVALID) {
+        notify_cancel(self.acknowledgementToken);
+        self.acknowledgementToken = NOTIFY_TOKEN_INVALID;
+    }
+    self.waitingRevision = nil;
+}
+
+- (void)watchRevision:(NSString *)revision {
+    self.waitingRevision = revision;
+    __weak WTSettingsController *weakSelf = self;
+    int token = NOTIFY_TOKEN_INVALID;
+    uint32_t result = notify_register_dispatch(WTAcknowledgementName(revision).UTF8String, &token,
+        dispatch_get_main_queue(), ^(__unused int deliveredToken) {
+            WTSettingsController *owner = weakSelf;
+            if (![owner.waitingRevision isEqual:revision]) return;
+            owner.reloadStatus.text = [owner.values[WTEnabled] boolValue] ?
+                @"微信键盘已读取本次设置并刷新键帽。" : @"微信键盘已读取设置，主题已关闭。";
+            [owner stopWaiting];
+        });
+    if (result == NOTIFY_STATUS_OK) self.acknowledgementToken = token;
+}
+
+- (BOOL)persist:(NSDictionary *)next requestReload:(BOOL)request {
+    [self stopWaiting];
+    NSMutableDictionary *snapshot = [next mutableCopy];
+    NSString *revision = NSUUID.UUID.UUIDString;
+    snapshot[WTRevision] = revision;
+    snapshot[WTLiveApply] = @(request);
+    if (request) [self watchRevision:revision];
     NSError *error = nil;
-    if (!WTSaveSettings(next, &error)) {
+    if (!WTSaveSettings(snapshot, &error)) {
+        [self stopWaiting];
         self.values = [WTReadSettings() mutableCopy];
-        [self.tableView reloadData];
+        self.reloadStatus.text = error.localizedDescription;
+        [self reloadControls];
         return NO;
     }
-    self.values = [next mutableCopy];
-    if ([next[WTAutoReload] boolValue]) WTRequestReload();
-    [self.tableView reloadData];
+    self.values = snapshot;
+    if (!request) {
+        self.reloadStatus.text = @"已保存，可点「立即重载键盘」应用。";
+        return YES;
+    }
+    self.reloadStatus.text = @"已保存，等待微信键盘刷新。";
+    WTRequestReload();
+    __weak WTSettingsController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if ([weakSelf.waitingRevision isEqual:revision]) WTRequestReload();
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if ([weakSelf.waitingRevision isEqual:revision])
+            weakSelf.reloadStatus.text = @"尚无键盘回执。点上方试打框并切到微信输入法；若仍无回执，请核对键盘扩展的插件版本和共享组。";
+    });
     return YES;
+}
+
+- (BOOL)save:(NSDictionary *)next {
+    [self.shapeSaveTimer invalidate];
+    self.shapeSaveTimer = nil;
+    BOOL success = [self persist:next requestReload:[next[WTAutoReload] boolValue]];
+    if (success) [self reloadControls];
+    return success;
+}
+
+- (void)resetShape:(UIButton *)sender {
+    NSString *key = sender.tag == 0 ? WTRadius : WTGap;
+    [self setValue:WTDefaults()[key] forThemeKey:key];
 }
 
 - (void)setValue:(NSNumber *)value forThemeKey:(NSString *)key {
@@ -212,7 +296,15 @@
     float value = roundf(sender.value);
     if ([self.values[key] floatValue] != value) {
         self.values[key] = @(value);
-        [self refreshPreview];
+        if (sender.tracking && [self.values[WTAutoReload] boolValue] && !self.shapeSaveTimer) {
+            __weak WTSettingsController *weakSelf = self;
+            self.shapeSaveTimer = [NSTimer timerWithTimeInterval:0.12 repeats:NO block:^(__unused NSTimer *timer) {
+                WTSettingsController *owner = weakSelf;
+                owner.shapeSaveTimer = nil;
+                [owner persist:owner.values requestReload:YES];
+            }];
+            [NSRunLoop.mainRunLoop addTimer:self.shapeSaveTimer forMode:NSRunLoopCommonModes];
+        }
     }
     UILabel *number = [sender.superview viewWithTag:112];
     number.text = [NSString stringWithFormat:@"%.0f pt", value];
@@ -265,11 +357,9 @@
     if (path.section == 4) {
         if (![self save:WTDefaults()]) [self showError:@"恢复失败" error:nil];
     } else if (path.section == 3 && path.row == 1) {
-        WTRequestReload();
-        UIAlertController *notice = [UIAlertController alertControllerWithTitle:@"已请求重载"
-                                 message:@"可切回键盘查看新外观。" preferredStyle:UIAlertControllerStyleAlert];
-        [notice addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:notice animated:YES completion:nil];
+        [self persist:self.values requestReload:YES];
+        [tableView scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]
+                         atScrollPosition:UITableViewScrollPositionTop animated:YES];
     } else if (path.section == 2) {
         if (path.row == 2 || path.row == 5) {
             __weak WTSettingsController *weakSelf = self;
@@ -283,10 +373,6 @@
     }
 }
 
-- (void)traitCollectionDidChange:(UITraitCollection *)previous {
-    [super traitCollectionDidChange:previous];
-    if (self.traitCollection.userInterfaceStyle != previous.userInterfaceStyle) [self refreshPreview];
-}
 @end
 
 static void (*WTOriginalMainAppear)(id, SEL, BOOL);
@@ -348,7 +434,7 @@ static void WTAddEntry(UIWindow *window) {
         [entry.heightAnchor constraintGreaterThanOrEqualToConstant:44]
     ]];
     objc_setAssociatedObject(window, &WTEntryKey, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    NSLog(@"[WeTypeTheme 0.2] settings entry attached");
+    NSLog(@"[WeTypeTheme 0.2.1] settings entry attached");
 }
 
 static void WTAttachToActiveScene(id object) {
@@ -386,6 +472,6 @@ void WTInstallAppEntry(void) {
     WTOriginalMainAppear = (void (*)(id, SEL, BOOL))WTReplaceMethod(
         NSClassFromString(@"WBMainRNViewController"), @selector(viewDidAppear:),
         (IMP)WTMainAppear, 'v', 3);
-    NSLog(@"[WeTypeTheme 0.2] window observers installed; page callback %@",
+    NSLog(@"[WeTypeTheme 0.2.1] window observers installed; page callback %@",
           WTOriginalMainAppear ? @"available" : @"unavailable");
 }

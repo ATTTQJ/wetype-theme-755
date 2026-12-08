@@ -26,7 +26,10 @@ FOUNDATION_EXPORT UIFont *WTThemeFont(NSDictionary *settings, UIFont *base);
 FOUNDATION_EXPORT UIImage *WTThemeImage(NSDictionary *settings, NSString *slot);
 FOUNDATION_EXPORT NSDictionary *WTImportThemeAsset(NSURL *source, BOOL font, NSError **error);
 FOUNDATION_EXPORT NSArray<NSArray<NSString *> *> *WTIconSlots(void);
-FOUNDATION_EXPORT UIView *WTKeyboardPreview(NSDictionary *settings, BOOL dark, BOOL nineKey);
+FOUNDATION_EXPORT NSString *WTAcknowledgementName(NSString *revision);
+FOUNDATION_EXPORT NSString *const WTRevision;
+FOUNDATION_EXPORT NSString *const WTLiveApply;
+FOUNDATION_EXPORT NSURL *WTSettingsURL(void);
 FOUNDATION_EXPORT UITableViewController *WTDetailsController(BOOL icons, NSDictionary *settings,
                                                            BOOL (^save)(NSDictionary *values));
 FOUNDATION_EXPORT void WTInstallAppEntry(void);
