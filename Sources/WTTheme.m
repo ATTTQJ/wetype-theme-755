@@ -11,7 +11,7 @@
 #define WT_APP_GROUP ""
 #endif
 
-NSString *const WTVersion = @"0.2.4";
+NSString *const WTVersion = @"0.2.5";
 NSString *const WTEnabled = @"enabled";
 NSString *const WTPalette = @"palette";
 NSString *const WTRadius = @"radius";

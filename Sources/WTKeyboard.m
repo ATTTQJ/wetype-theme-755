@@ -10,6 +10,8 @@ static NSDictionary *WTCurrent;
 static __weak UIViewController *WTKeyboardController;
 static void (*WTOriginalKeyboardAppear)(id, SEL, BOOL);
 static void (*WTOriginalKeyLayout)(id, SEL);
+static void (*WTOriginalReturnStyle)(id, SEL);
+static Class WTReturnKeyClass;
 static void (*WTOriginalToolbarAppearance)(id, SEL);
 static void (*WTOriginalInputLayout)(id, SEL);
 static char WTNativeRadiusKey;
@@ -32,6 +34,8 @@ static char WTMaskKey;
 static char WTBaseTintKey;
 static char WTBaseBackgroundKey;
 static char WTBaseIconKey;
+static char WTReturnImageKey;
+static char WTNativeReturnHiddenKey;
 
 static BOOL WTOn(void) { return [WTCurrent[WTEnabled] boolValue]; }
 
@@ -163,8 +167,54 @@ static UIImage *WTKeyIcon(id key, SEL selector) {
     return rendered ?: original;
 }
 
+static void WTUpdateReturnIcon(UIView *key) {
+    UIImageView *overlay = objc_getAssociatedObject(key, &WTReturnImageKey);
+    UIImage *custom = WTOn() ? WTThemeImage(WTCurrent, @"return") : nil;
+    if (!overlay && !custom) return;
+    UILabel *label = WTObject(key, NSSelectorFromString(@"label"));
+    if (![label isKindOfClass:UILabel.class]) return;
+
+    NSString *title = WTObject(key, NSSelectorFromString(@"mainTextForCurrentState"));
+    BOOL newline = [title isEqual:@"换行"] || [title isEqual:@"換行"] ||
+                   [title isEqual:@"Return"] || [title isEqual:@"return"];
+    CGFloat width = CGRectGetWidth(key.bounds) - 10;
+    CGFloat height = MIN(22, CGRectGetHeight(key.bounds) * 0.55);
+    if (!custom || !newline || width < 10 || height < 8) {
+        if (overlay) {
+            NSNumber *wasHidden = objc_getAssociatedObject(key, &WTNativeReturnHiddenKey);
+            if (wasHidden) label.hidden = wasHidden.boolValue;
+            [overlay removeFromSuperview];
+            objc_setAssociatedObject(key, &WTReturnImageKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(key, &WTNativeReturnHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+
+    if (!overlay) {
+        overlay = [UIImageView new];
+        overlay.contentMode = UIViewContentModeScaleAspectFit;
+        overlay.userInteractionEnabled = NO;
+        overlay.accessibilityElementsHidden = YES;
+        [key addSubview:overlay];
+        objc_setAssociatedObject(key, &WTReturnImageKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(key, &WTNativeReturnHiddenKey, @(label.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    overlay.frame = CGRectMake(CGRectGetMidX(key.bounds) - width / 2,
+                               CGRectGetMidY(key.bounds) - height / 2, width, height);
+    overlay.image = custom;
+    overlay.alpha = label.alpha;
+    label.hidden = YES;
+}
+
+static void WTReturnStyleChanged(UIView *key, SEL selector) {
+    WTOriginalReturnStyle(key, selector);
+    if (objc_getAssociatedObject(key, &WTReturnImageKey) || (WTOn() && WTCurrent[WTIconAssets][@"return"]))
+        [key setNeedsLayout];
+}
+
 static void WTKeyLayout(id key, SEL selector) {
     WTOriginalKeyLayout(key, selector);
+    if (WTReturnKeyClass && [key isKindOfClass:WTReturnKeyClass]) WTUpdateReturnIcon(key);
     id candidate = WTObject(key, NSSelectorFromString(@"backgroundLayer"));
     if (![candidate isKindOfClass:CALayer.class]) return;
     CALayer *layer = candidate;
@@ -394,6 +444,9 @@ void WTInstallKeyboardTheme(void) {
         (IMP)WTKeyboardDidDisappear, 'v', 3);
     WTCurrent = WTReadSettings();
     Class key = NSClassFromString(@"WBKeyView");
+    WTReturnKeyClass = NSClassFromString(@"WBReturnKeyView");
+    WTOriginalReturnStyle = (void (*)(id, SEL))WTReplaceMethod(WTReturnKeyClass,
+        NSSelectorFromString(@"updateReturnStyle"), (IMP)WTReturnStyleChanged, 'v', 2);
     WTOriginalKeyLayout = (void (*)(id, SEL))WTReplaceMethod(key, @selector(layoutSubviews),
                                                             (IMP)WTKeyLayout, 'v', 2);
     WTOriginalBackground = (id (*)(id, SEL))WTReplaceMethod(key, NSSelectorFromString(@"backgroundColorForCurrentState"),
@@ -418,8 +471,9 @@ void WTInstallKeyboardTheme(void) {
     NSString *notification = (__bridge NSString *)WTReloadNotification;
     uint32_t status = notify_register_dispatch(notification.UTF8String, &reloadToken, dispatch_get_main_queue(),
         ^(__unused int token) { WTReloadKeyboard(@"notification", YES); });
-    WTLog(@"hooks appear=%d/%d disappear=%d layout=%d key=%d color=%d font=%d icon=%d toolbar=%d notify=%u",
+    WTLog(@"hooks appear=%d/%d disappear=%d layout=%d key=%d color=%d font=%d icon=%d return=%d toolbar=%d notify=%u",
           WTOriginalKeyboardAppear != NULL, WTOriginalDidAppear != NULL, WTOriginalDidDisappear != NULL,
           WTOriginalInputLayout != NULL, WTOriginalKeyLayout != NULL, WTOriginalBackground != NULL,
-          WTOriginalMainFont != NULL, WTOriginalIcon != NULL, WTOriginalToolbarAppearance != NULL, status);
+          WTOriginalMainFont != NULL, WTOriginalIcon != NULL, WTOriginalReturnStyle != NULL,
+          WTOriginalToolbarAppearance != NULL, status);
 }
