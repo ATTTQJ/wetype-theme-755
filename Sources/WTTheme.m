@@ -2,6 +2,7 @@
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <math.h>
+#import <notify.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <uuid/uuid.h>
@@ -10,6 +11,7 @@
 #define WT_APP_GROUP ""
 #endif
 
+NSString *const WTVersion = @"0.2.2";
 NSString *const WTEnabled = @"enabled";
 NSString *const WTPalette = @"palette";
 NSString *const WTRadius = @"radius";
@@ -44,9 +46,8 @@ NSURL *WTSettingsURL(void) {
     return [WTContainerURL() URLByAppendingPathComponent:@"WeTypeTheme-v1.plist" isDirectory:NO];
 }
 
-void WTRequestReload(void) {
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                                         WTReloadNotification, NULL, NULL, true);
+uint32_t WTRequestReload(void) {
+    return notify_post([(__bridge NSString *)WTReloadNotification UTF8String]);
 }
 
 BOOL WTStoreAvailable(void) {
@@ -54,9 +55,29 @@ BOOL WTStoreAvailable(void) {
 }
 
 NSDictionary *WTReadSettings(void) {
+    return WTReadSettingsWithStatus(NULL);
+}
+
+NSDictionary *WTReadSettingsWithStatus(NSString **status) {
     NSURL *url = WTSettingsURL();
-    NSDictionary *saved = url ? [NSDictionary dictionaryWithContentsOfURL:url] : nil;
-    if (![saved isKindOfClass:NSDictionary.class]) return WTDefaults();
+    if (!url) {
+        if (status) *status = @"no_app_group";
+        return WTDefaults();
+    }
+    NSError *error = nil;
+    NSData *data = [NSData dataWithContentsOfURL:url options:0 error:&error];
+    if (!data) {
+        if (status) *status = [NSString stringWithFormat:@"read_failed %@:%ld",
+                               error.domain, (long)error.code];
+        return WTDefaults();
+    }
+    id saved = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable
+                                                           format:NULL error:NULL];
+    if (![saved isKindOfClass:NSDictionary.class]) {
+        if (status) *status = @"invalid_plist";
+        return WTDefaults();
+    }
+    if (status) *status = @"ok";
     NSMutableDictionary *valid = [WTDefaults() mutableCopy];
     NSDictionary *maximum = @{WTEnabled:@1, WTPalette:@2, WTRadius:@14, WTGap:@3, WTFont:@2,
                               WTIcons:@1, WTAutoReload:@1, WTLiveApply:@1};
@@ -193,13 +214,13 @@ static void WTInitialize(void) {
     @autoreleasepool {
         NSString *identifier = WTExecutableUUID();
         if ([identifier isEqualToString:@"62ec1123-d4e8-3bb1-8492-d6401f7cb849"]) {
-            NSLog(@"[WeTypeTheme 0.2.1] loaded in wxkb");
+            WTStartDiagnostics(NO);
             WTInstallAppEntry();
         } else if ([identifier isEqualToString:@"ad7af39b-5998-3eb3-895e-0cc0d79fa87e"]) {
-            NSLog(@"[WeTypeTheme 0.2.1] loaded in wxkb_plugin");
+            WTStartDiagnostics(YES);
             WTInstallKeyboardTheme();
         } else {
-            NSLog(@"[WeTypeTheme 0.2.1] unsupported executable UUID: %@", identifier ?: @"unavailable");
+            NSLog(@"[WeTypeTheme %@] unsupported executable UUID: %@", WTVersion, identifier ?: @"unavailable");
         }
     }
 }

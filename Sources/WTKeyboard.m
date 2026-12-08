@@ -2,7 +2,9 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <notify.h>
-#import <sys/stat.h>
+#import <errno.h>
+#import <fcntl.h>
+#import <unistd.h>
 
 static NSDictionary *WTCurrent;
 static __weak UIViewController *WTKeyboardController;
@@ -12,10 +14,14 @@ static void (*WTOriginalToolbarAppearance)(id, SEL);
 static void (*WTOriginalInputLayout)(id, SEL);
 static char WTNativeRadiusKey;
 static __weak UIView *WTInputRoot;
-static NSTimer *WTVisibleTimer;
+static dispatch_source_t WTSettingsObserver;
+static __weak UIView *WTLastAppliedRoot;
+static NSDictionary *WTLastAppliedSettings;
+static NSUInteger WTLastAppliedKeyCount;
+static void (*WTOriginalDidDisappear)(id, SEL, BOOL);
 static void (*WTOriginalDidAppear)(id, SEL, BOOL);
 static void WTObserveVisibleSettings(void);
-static void WTReloadKeyboard(void);
+static void WTReloadKeyboard(NSString *trigger, BOOL liveOnly);
 static id (*WTOriginalBackground)(id, SEL);
 static id (*WTOriginalTint)(id, SEL);
 static id (*WTOriginalMainFont)(id, SEL);
@@ -230,7 +236,7 @@ static void WTInputLayout(UIView *view, SEL selector) {
     if (view.window && WTInputRoot != view) {
         WTInputRoot = view;
         WTObserveVisibleSettings();
-        dispatch_async(dispatch_get_main_queue(), ^{ WTReloadKeyboard(); });
+        dispatch_async(dispatch_get_main_queue(), ^{ WTReloadKeyboard(@"input-layout", NO); });
     }
     WTToolbarButton(WTObject(view, NSSelectorFromString(@"logoButton")), @"brand", nil);
     id base = objc_getAssociatedObject(view, &WTBaseBackgroundKey);
@@ -267,55 +273,81 @@ static NSUInteger WTRefreshView(UIView *view) {
     return keys;
 }
 
-static void WTApplyKeyboard(NSDictionary *snapshot) {
-    WTCurrent = snapshot;
-    UIView *root = WTInputRoot.window ? WTInputRoot : WTKeyboardController.viewIfLoaded;
-    if (!root.window) return;
-    [root layoutIfNeeded];
-    NSUInteger keys = WTRefreshView(root);
-    [root layoutIfNeeded];
-    NSString *revision = WTCurrent[WTRevision];
-    NSLog(@"[WeTypeTheme 0.2.1] keyboard refresh: group=%d enabled=%d keys=%lu revision=%@",
-          WTStoreAvailable(), WTOn(), (unsigned long)keys, revision);
-    if (keys && revision) notify_post(WTAcknowledgementName(revision).UTF8String);
+static UIView *WTVisibleKeyboardRoot(void) {
+    UIView *controllerView = WTKeyboardController.viewIfLoaded;
+    return controllerView.window ? controllerView : (WTInputRoot.window ? WTInputRoot : nil);
 }
 
-static void WTReloadKeyboard(void) {
-    WTApplyKeyboard(WTReadSettings());
-}
-
-// A visible extension can also notice an atomic settings replacement after a missed notification.
-static void WTObserveVisibleSettings(void) {
-    if (WTVisibleTimer) return;
-    NSURL *url = WTSettingsURL();
-    if (!url) return;
-    __block ino_t previousFile = 0;
-    __block struct timespec previousTime = {0};
-    WTVisibleTimer = [NSTimer scheduledTimerWithTimeInterval:0.75 repeats:YES block:^(NSTimer *timer) {
-        if (!WTInputRoot.window && !WTKeyboardController.viewIfLoaded.window) {
-            [timer invalidate];
-            WTVisibleTimer = nil;
-            return;
+static void WTReloadKeyboard(NSString *trigger, BOOL liveOnly) {
+    NSString *readStatus = nil;
+    NSDictionary *snapshot = WTReadSettingsWithStatus(&readStatus);
+    NSString *revision = snapshot[WTRevision];
+    if (liveOnly && ![snapshot[WTLiveApply] boolValue]) {
+        if ([trigger isEqual:@"notification"]) {
+            WTLog(@"%@ ignored read=%@ revision=%@", trigger, readStatus, revision ?: @"none");
         }
-        struct stat info;
-        if (stat(url.fileSystemRepresentation, &info)) return;
-        if (info.st_ino == previousFile && info.st_mtimespec.tv_sec == previousTime.tv_sec &&
-            info.st_mtimespec.tv_nsec == previousTime.tv_nsec) return;
-        previousFile = info.st_ino;
-        previousTime = info.st_mtimespec;
-        NSDictionary *saved = WTReadSettings();
-        if ([saved[WTLiveApply] boolValue] && ![saved[WTRevision] isEqual:WTCurrent[WTRevision]])
-            WTApplyKeyboard(saved);
-    }];
-    WTVisibleTimer.tolerance = 0.15;
+        return;
+    }
+
+    WTCurrent = snapshot;
+    UIView *root = WTVisibleKeyboardRoot();
+    if (!root) {
+        WTLog(@"%@ read=%@ revision=%@ keyboard_visible=0", trigger, readStatus, revision ?: @"none");
+        return;
+    }
+
+    BOOL reused = WTLastAppliedRoot == root && [WTLastAppliedSettings isEqual:snapshot];
+    NSUInteger keys = WTLastAppliedKeyCount;
+    if (!reused) {
+        [root layoutIfNeeded];
+        keys = WTRefreshView(root);
+        [root layoutIfNeeded];
+        if (keys) {
+            WTLastAppliedRoot = root;
+            WTLastAppliedSettings = snapshot;
+            WTLastAppliedKeyCount = keys;
+        }
+    }
+    uint32_t acknowledgement = keys && revision ? notify_post(WTAcknowledgementName(revision).UTF8String) : 0;
+    if (!reused || acknowledgement != NOTIFY_STATUS_OK) {
+        UIViewController *controller = WTKeyboardController;
+        NSInteger fullAccess = [controller isKindOfClass:UIInputViewController.class] ?
+            ((UIInputViewController *)controller).hasFullAccess : -1;
+        WTLog(@"%@ read=%@ visible=1 full_access=%ld keys=%lu enabled=%d radius=%@ gap=%@ revision=%@ ack=%@",
+              trigger, readStatus, (long)fullAccess, (unsigned long)keys, WTOn(), snapshot[WTRadius],
+              snapshot[WTGap], revision ?: @"none",
+              keys && revision ? @(acknowledgement).description : @"skipped");
+    }
 }
 
-static void WTOnReload(CFNotificationCenterRef center, void *observer, CFStringRef name,
-                       const void *object, CFDictionaryRef userInfo) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        NSDictionary *saved = WTReadSettings();
-        if ([saved[WTLiveApply] boolValue]) WTApplyKeyboard(saved);
+static void WTStopObservingSettings(void) {
+    if (!WTSettingsObserver) return;
+    dispatch_source_cancel(WTSettingsObserver);
+    WTSettingsObserver = nil;
+}
+
+// Atomic writes replace the plist, so watch its containing directory while the keyboard is open.
+static void WTObserveVisibleSettings(void) {
+    if (WTSettingsObserver) return;
+    NSURL *directory = WTContainerURL();
+    if (!directory) return;
+    int fd = open(directory.fileSystemRepresentation, O_EVTONLY | O_CLOEXEC);
+    if (fd < 0) {
+        WTLog(@"settings watcher open failed errno=%d", errno);
+        return;
+    }
+    WTSettingsObserver = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)fd,
+                                                DISPATCH_VNODE_WRITE, dispatch_get_main_queue());
+    if (!WTSettingsObserver) {
+        close(fd);
+        return;
+    }
+    dispatch_source_set_cancel_handler(WTSettingsObserver, ^{ close(fd); });
+    dispatch_source_set_event_handler(WTSettingsObserver, ^{
+        if (WTVisibleKeyboardRoot()) WTReloadKeyboard(@"settings-file", YES);
+        else WTStopObservingSettings();
     });
+    dispatch_resume(WTSettingsObserver);
 }
 
 static void WTKeyboardAppear(id controller, SEL selector, BOOL animated) {
@@ -327,8 +359,19 @@ static void WTKeyboardAppear(id controller, SEL selector, BOOL animated) {
 static void WTKeyboardDidAppear(id controller, SEL selector, BOOL animated) {
     WTOriginalDidAppear(controller, selector, animated);
     WTKeyboardController = controller;
+    WTLastAppliedRoot = nil;
+    WTLog(@"keyboard appeared");
     WTObserveVisibleSettings();
-    WTReloadKeyboard();
+    WTReloadKeyboard(@"appear", NO);
+}
+
+static void WTKeyboardDidDisappear(id controller, SEL selector, BOOL animated) {
+    WTOriginalDidDisappear(controller, selector, animated);
+    if (WTKeyboardController != controller) return;
+    WTStopObservingSettings();
+    WTLastAppliedRoot = nil;
+    WTInputRoot = nil;
+    WTLog(@"keyboard disappeared");
 }
 
 void WTInstallKeyboardTheme(void) {
@@ -338,6 +381,9 @@ void WTInstallKeyboardTheme(void) {
     WTOriginalDidAppear = (void (*)(id, SEL, BOOL))WTReplaceMethod(
         NSClassFromString(@"WBInputViewController"), @selector(viewDidAppear:),
         (IMP)WTKeyboardDidAppear, 'v', 3);
+    WTOriginalDidDisappear = (void (*)(id, SEL, BOOL))WTReplaceMethod(
+        NSClassFromString(@"WBInputViewController"), @selector(viewDidDisappear:),
+        (IMP)WTKeyboardDidDisappear, 'v', 3);
     WTCurrent = WTReadSettings();
     Class key = NSClassFromString(@"WBKeyView");
     WTOriginalKeyLayout = (void (*)(id, SEL))WTReplaceMethod(key, @selector(layoutSubviews),
@@ -359,8 +405,12 @@ void WTInstallKeyboardTheme(void) {
         NSSelectorFromString(@"updateButtonsAppearance"), (IMP)WTToolbarAppearance, 'v', 2);
     WTOriginalInputLayout = (void (*)(id, SEL))WTReplaceMethod(NSClassFromString(@"WBMainInputView"),
         @selector(layoutSubviews), (IMP)WTInputLayout, 'v', 2);
-    static char reloadObserver;
-    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), &reloadObserver,
-                                    WTOnReload, WTReloadNotification, NULL,
-                                    CFNotificationSuspensionBehaviorDeliverImmediately);
+    static int reloadToken;
+    NSString *notification = (__bridge NSString *)WTReloadNotification;
+    uint32_t status = notify_register_dispatch(notification.UTF8String, &reloadToken, dispatch_get_main_queue(),
+        ^(__unused int token) { WTReloadKeyboard(@"notification", YES); });
+    WTLog(@"hooks appear=%d/%d disappear=%d layout=%d key=%d color=%d font=%d icon=%d toolbar=%d notify=%u",
+          WTOriginalKeyboardAppear != NULL, WTOriginalDidAppear != NULL, WTOriginalDidDisappear != NULL,
+          WTOriginalInputLayout != NULL, WTOriginalKeyLayout != NULL, WTOriginalBackground != NULL,
+          WTOriginalMainFont != NULL, WTOriginalIcon != NULL, WTOriginalToolbarAppearance != NULL, status);
 }

@@ -14,10 +14,16 @@ FOUNDATION_EXPORT CFStringRef const WTReloadNotification;
 
 FOUNDATION_EXPORT NSDictionary *WTDefaults(void);
 FOUNDATION_EXPORT NSDictionary *WTReadSettings(void);
+FOUNDATION_EXPORT NSDictionary *WTReadSettingsWithStatus(NSString **status);
+FOUNDATION_EXPORT NSString *const WTVersion;
+FOUNDATION_EXPORT void WTStartDiagnostics(BOOL keyboard);
+FOUNDATION_EXPORT void WTLog(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
+FOUNDATION_EXPORT void WTReadDiagnosticReport(void (^completion)(NSString *report));
+FOUNDATION_EXPORT UIViewController *WTDiagnosticsController(void);
 FOUNDATION_EXPORT BOOL WTStoreAvailable(void);
 FOUNDATION_EXPORT BOOL WTSaveSettings(NSDictionary *settings, NSError **error);
 FOUNDATION_EXPORT NSURL *WTContainerURL(void);
-FOUNDATION_EXPORT void WTRequestReload(void);
+FOUNDATION_EXPORT uint32_t WTRequestReload(void);
 FOUNDATION_EXPORT UIColor *WTKeyColor(NSInteger palette, BOOL dark, BOOL functionKey, BOOL pressed);
 FOUNDATION_EXPORT UIColor *WTIconColor(NSInteger palette, BOOL dark);
 FOUNDATION_EXPORT UIFont *WTFontWithChoice(UIFont *font, NSInteger choice);

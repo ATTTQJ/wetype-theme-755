@@ -49,7 +49,7 @@
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 5; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@1, @2, @6, @2, @1][section] integerValue];
+    return [@[@1, @2, @6, @4, @1][section] integerValue];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -59,7 +59,7 @@
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 2 && !WTStoreAvailable()) return @"当前签名缺少可用的主题共享容器。";
     if (section == 1) return @"间距调整键帽的可见边缘。";
-    if (section == 3) return @"重载会刷新键盘外观。下次调出键盘时也会读取最新设置。";
+    if (section == 3) return @"重新唤起会关闭并打开试打键盘。要让主程序和键盘扩展都从头启动，请重启 iPhone。";
     return nil;
 }
 
@@ -185,10 +185,12 @@
         ]];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
     } else if (path.section == 3) {
-        cell.textLabel.text = path.row == 0 ? @"保存后自动重载" : @"立即重载键盘";
+        cell.textLabel.text = @[@"保存后自动重载", @"立即重载键盘", @"重新唤起键盘", @"诊断日志"][path.row];
         if (path.row == 0) {
             cell.accessoryView = [self switchForKey:WTAutoReload title:cell.textLabel.text];
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        } else if (path.row == 3) {
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         } else {
             cell.textLabel.textColor = UIColor.linkColor;
         }
@@ -229,9 +231,11 @@
             if (![owner.waitingRevision isEqual:revision]) return;
             owner.reloadStatus.text = [owner.values[WTEnabled] boolValue] ?
                 @"微信键盘已读取本次设置并刷新键帽。" : @"微信键盘已读取设置，主题已关闭。";
+            WTLog(@"keyboard acknowledgement revision=%@", revision);
             [owner stopWaiting];
         });
     if (result == NOTIFY_STATUS_OK) self.acknowledgementToken = token;
+    else WTLog(@"acknowledgement observer failed status=%u revision=%@", result, revision);
 }
 
 - (BOOL)persist:(NSDictionary *)next requestReload:(BOOL)request {
@@ -243,6 +247,7 @@
     if (request) [self watchRevision:revision];
     NSError *error = nil;
     if (!WTSaveSettings(snapshot, &error)) {
+        WTLog(@"settings save failed %@:%ld", error.domain, (long)error.code);
         [self stopWaiting];
         self.values = [WTReadSettings() mutableCopy];
         self.reloadStatus.text = error.localizedDescription;
@@ -250,19 +255,24 @@
         return NO;
     }
     self.values = snapshot;
+    WTLog(@"saved revision=%@ live=%d enabled=%@ radius=%@ gap=%@",
+          revision, request, snapshot[WTEnabled], snapshot[WTRadius], snapshot[WTGap]);
     if (!request) {
         self.reloadStatus.text = @"已保存，可点「立即重载键盘」应用。";
         return YES;
     }
     self.reloadStatus.text = @"已保存，等待微信键盘刷新。";
-    WTRequestReload();
+    WTLog(@"reload sent status=%u revision=%@", WTRequestReload(), revision);
     __weak WTSettingsController *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if ([weakSelf.waitingRevision isEqual:revision]) WTRequestReload();
+        if ([weakSelf.waitingRevision isEqual:revision])
+            WTLog(@"reload retried status=%u revision=%@", WTRequestReload(), revision);
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if ([weakSelf.waitingRevision isEqual:revision])
-            weakSelf.reloadStatus.text = @"尚无键盘回执。点上方试打框并切到微信输入法；若仍无回执，请核对键盘扩展的插件版本和共享组。";
+        if ([weakSelf.waitingRevision isEqual:revision]) {
+            WTLog(@"no acknowledgement yet revision=%@", revision);
+            weakSelf.reloadStatus.text = @"尚无键盘回执。点上方试打框并切到微信输入法；若仍无回执，请在「诊断日志」中导出记录。";
+        }
     });
     return YES;
 }
@@ -351,8 +361,36 @@
     [self presentViewController:picker animated:YES completion:nil];
 }
 
+- (void)reopenKeyboard {
+    [self.shapeSaveTimer invalidate];
+    self.shapeSaveTimer = nil;
+    if (WTStoreAvailable() && ![self persist:self.values requestReload:YES]) return;
+    [self.view endEditing:YES];
+    WTLog(@"reopen requested in preview");
+    [self.tableView scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]
+                          atScrollPosition:UITableViewScrollPositionTop animated:NO];
+    [self.tableView layoutIfNeeded];
+    __weak WTSettingsController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 450 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        WTSettingsController *controller = weakSelf;
+        if (!controller.viewIfLoaded.window || controller.navigationController.topViewController != controller)
+            return;
+        BOOL focused = [controller.previewField becomeFirstResponder];
+        WTLog(@"reopen preview focused=%d", focused);
+    });
+}
+
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
     [tableView deselectRowAtIndexPath:path animated:YES];
+    if (path.section == 3 && path.row == 3) {
+        [self.view endEditing:YES];
+        [self.navigationController pushViewController:WTDiagnosticsController() animated:YES];
+        return;
+    }
+    if (path.section == 3 && path.row == 2) {
+        [self reopenKeyboard];
+        return;
+    }
     if (!WTStoreAvailable()) return;
     if (path.section == 4) {
         if (![self save:WTDefaults()]) [self showError:@"恢复失败" error:nil];
@@ -434,7 +472,7 @@ static void WTAddEntry(UIWindow *window) {
         [entry.heightAnchor constraintGreaterThanOrEqualToConstant:44]
     ]];
     objc_setAssociatedObject(window, &WTEntryKey, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    NSLog(@"[WeTypeTheme 0.2.1] settings entry attached");
+    WTLog(@"settings entry attached");
 }
 
 static void WTAttachToActiveScene(id object) {
@@ -472,6 +510,6 @@ void WTInstallAppEntry(void) {
     WTOriginalMainAppear = (void (*)(id, SEL, BOOL))WTReplaceMethod(
         NSClassFromString(@"WBMainRNViewController"), @selector(viewDidAppear:),
         (IMP)WTMainAppear, 'v', 3);
-    NSLog(@"[WeTypeTheme 0.2.1] window observers installed; page callback %@",
+    WTLog(@"window observers installed; page callback %@",
           WTOriginalMainAppear ? @"available" : @"unavailable");
 }
