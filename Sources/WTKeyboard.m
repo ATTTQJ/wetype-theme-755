@@ -1075,8 +1075,8 @@ static void WTClosePreviewPanels(UIView *input) {
     while (root && ![root isKindOfClass:rootClass]) root = root.superview;
     if (!root) return;
     WTPreviewResetPending = NO;
-    id hosting = WTObject(input, NSSelectorFromString(@"hosting"));
-    id bundle = WTObject(hosting, NSSelectorFromString(@"hostBundleID"));
+    id context = WTObject(WTKeyboardController, NSSelectorFromString(@"inputViewContext"));
+    id bundle = WTObject(context, NSSelectorFromString(@"hostBundleID"));
     if (!WTConsumePreviewRequest([bundle isKindOfClass:NSString.class] ? bundle : nil)) return;
 
     if (WTKeyboardViewFlag(root, NSSelectorFromString(@"isShowingControlCenter"))) {
