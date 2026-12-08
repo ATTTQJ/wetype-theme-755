@@ -11,7 +11,7 @@
 #define WT_APP_GROUP ""
 #endif
 
-NSString *const WTVersion = @"0.3.0";
+NSString *const WTVersion = @"0.3.1";
 NSString *const WTEnabled = @"enabled";
 NSString *const WTPalette = @"palette";
 NSString *const WTRadius = @"radius";
@@ -33,6 +33,7 @@ NSString *const WTSpaceKey = @"spaceStyle";
 NSString *const WTFontLibrary = @"fontLibrary";
 NSString *const WTAudioLibrary = @"audioLibrary";
 CFStringRef const WTReloadNotification = CFSTR("com.wetype-theme.appearance.reload." WT_APP_GROUP);
+CFStringRef const WTPreviewNotification = CFSTR("com.wetype-theme.preview.open." WT_APP_GROUP);
 
 NSString *const WTRevision = @"revision";
 NSString *const WTLiveApply = @"applyWhileVisible";
@@ -58,6 +59,34 @@ NSURL *WTSettingsURL(void) {
 
 uint32_t WTRequestReload(void) {
     return notify_post([(__bridge NSString *)WTReloadNotification UTF8String]);
+}
+
+static NSURL *WTPreviewRequestURL(void) {
+    return [WTContainerURL() URLByAppendingPathComponent:@"WeTypeTheme-Preview.plist"];
+}
+
+void WTRequestKeyboardPreview(void) {
+    NSURL *url = WTPreviewRequestURL();
+    if (!url) return;
+    NSDictionary *request = @{@"time":@(NSProcessInfo.processInfo.systemUptime), @"id":NSUUID.UUID.UUIDString,
+                              @"host":NSBundle.mainBundle.bundleIdentifier ?: @""};
+    if ([request writeToURL:url atomically:YES])
+        notify_post([(__bridge NSString *)WTPreviewNotification UTF8String]);
+}
+
+BOOL WTConsumePreviewRequest(NSString *hostBundleID) {
+    static NSString *last;
+    NSURL *url = WTPreviewRequestURL();
+    if (!url) return NO;
+    NSDictionary *request = [NSDictionary dictionaryWithContentsOfURL:url];
+    NSString *token = request[@"id"];
+    NSNumber *start = request[@"time"];
+    if (hostBundleID.length && ![hostBundleID isEqual:request[@"host"]]) return NO;
+    if (![token isKindOfClass:NSString.class] || [last isEqual:token] || ![start isKindOfClass:NSNumber.class]) return NO;
+    NSTimeInterval age = NSProcessInfo.processInfo.systemUptime - start.doubleValue;
+    if (age < 0 || age > 3) return NO;
+    last = [token copy];
+    return YES;
 }
 
 BOOL WTStoreAvailable(void) {
@@ -88,6 +117,10 @@ NSDictionary *WTReadSettingsWithStatus(NSString **status) {
         return WTDefaults();
     }
     if (status) *status = @"ok";
+    return WTValidatedSettings(saved);
+}
+
+NSDictionary *WTValidatedSettings(NSDictionary *saved) {
     NSMutableDictionary *valid = [WTDefaults() mutableCopy];
     NSDictionary *maximum = @{WTEnabled:@1, WTPalette:@(WTPaletteMatte), WTRadius:@14, WTGap:@3, WTFont:@2,
                               WTIcons:@1, WTAutoReload:@1, WTLiveApply:@1, WTReturnMode:@(WTReturnCustomImage), WTCandidateBackgroundVisible:@1, WTToolbarBackgroundVisible:@1};

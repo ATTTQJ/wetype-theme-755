@@ -17,6 +17,9 @@ static NSString *(*WTOriginalReturnText)(id, SEL);
 static Class WTReturnKeyClass;
 static void (*WTOriginalToolbarAppearance)(id, SEL);
 static void (*WTOriginalInputLayout)(id, SEL);
+static void (*WTOriginalControlCenterLayout)(UIView *, SEL);
+static void (*WTOriginalLogoSelection)(UIButton *, SEL, BOOL);
+static BOOL (*WTOriginalButtonPointInside)(UIButton *, SEL, CGPoint, UIEvent *);
 static char WTNativeRadiusKey;
 static __weak UIView *WTInputRoot;
 static dispatch_source_t WTSettingsObserver;
@@ -27,6 +30,7 @@ static void (*WTOriginalDidDisappear)(id, SEL, BOOL);
 static void (*WTOriginalDidAppear)(id, SEL, BOOL);
 static void WTObserveVisibleSettings(void);
 static void WTReloadKeyboard(NSString *trigger, BOOL liveOnly);
+static BOOL WTPreviewResetPending;
 static id (*WTOriginalBackground)(id, SEL);
 static id (*WTOriginalForeground)(id, SEL);
 static CGFloat (*WTOriginalItemRadius)(id, SEL);
@@ -49,7 +53,8 @@ static char WTToolbarDiskKey;
 static char WTToolbarDiskBaseKey;
 static char WTNativeLogoImageKey;
 static char WTLogoOverlayKey;
-static char WTLogoImageOpacityKey;
+static char WTLogoClipKey;
+static char WTLogoHighlightKey;
 static char WTSpaceOverlayKey;
 static char WTToolbarBackgroundImagesKey;
 static void WTLayoutSpace(UIView *key);
@@ -489,8 +494,17 @@ static NSString *WTToolbarSlot(UIButton *button) {
     return function == 23 ? @"clipboard" : [NSString stringWithFormat:@"toolbar.%lu", (unsigned long)function];
 }
 
+static BOOL WTIsLogoSlot(NSString *slot) {
+    return [slot isEqual:@"brand"] || [slot isEqual:@"brandBack"];
+}
+
+static BOOL WTLogoUsesCaption(UIButton *button) {
+    UIView *caption = objc_getAssociatedObject(button, &WTLogoOverlayKey);
+    return WTOn() && caption.superview == button;
+}
+
 static BOOL WTToolbarState(NSString *slot, UIControlState state) {
-    if ([slot isEqual:@"clipboard"])
+    if ([slot isEqual:@"clipboard"] || WTIsLogoSlot(slot))
         return (state & ~(UIControlStateHighlighted | UIControlStateSelected)) == 0;
     return slot && (state == UIControlStateNormal || state == UIControlStateHighlighted);
 }
@@ -511,12 +525,15 @@ static UIImage *WTInvisibleToolbarImage(void) {
     return image;
 }
 
-static UIImage *WTToolbarReplacement(UIButton *control, NSString *slot, UIImage *base) {
+static UIImage *WTToolbarReplacement(UIButton *control, NSString *slot, UIImage *base, UIControlState state) {
     if (!WTOn() || !base) return nil;
+    if (WTIsLogoSlot(slot) && WTLogoUsesCaption(control)) return WTInvisibleToolbarImage();
+    if ([slot isEqual:@"brandBack"]) return nil;
     NSNumber *size = WTElementMetric(WTCurrent, slot, @"iconSize");
     UIImage *custom = WTThemeImage(WTCurrent, slot);
     UIColor *tint = nil;
     if ([slot isEqual:@"brand"]) {
+        if (state & UIControlStateSelected) return nil;
         if (WTLogoMode() == 3) return WTInvisibleToolbarImage();
         if ([WTCurrent[WTIconAssets][@"brand"][@"hidden"] boolValue]) custom = nil;
         tint = WTElementColor(WTCurrent, WTDark(control), slot, @"tint");
@@ -556,7 +573,7 @@ static void WTApplyToolbarImage(UIButton *button, SEL selector, UIImage *base, U
     NSMutableDictionary *originals = objc_getAssociatedObject(button, &WTToolbarOriginalImagesKey);
     NSMutableDictionary *replacements = objc_getAssociatedObject(button, &WTToolbarReplacementsKey);
     NSNumber *stateKey = @(state);
-    UIImage *replacement = WTToolbarState(slot, state) ? WTToolbarReplacement(button, slot, base) : nil;
+    UIImage *replacement = WTToolbarState(slot, state) ? WTToolbarReplacement(button, slot, base, state) : nil;
     if (replacement && !replacements) {
         originals = [NSMutableDictionary new];
         replacements = [NSMutableDictionary new];
@@ -572,7 +589,7 @@ static void WTSetButtonImage(UIButton *control, SEL selector, UIImage *image, UI
     NSString *slot = WTToolbarSlot(control);
     if (slot) WTApplyToolbarImage(control, selector, image, state);
     else WTOriginalSetButtonImage(control, selector, image, state);
-    if ([slot isEqual:@"brand"]) [control setNeedsLayout];
+    if (WTIsLogoSlot(slot)) [control setNeedsLayout];
 }
 
 static void WTRoundedBackdrop(UIView *view, const void *key, UIColor *color, CGRect rect, CGFloat radius) {
@@ -615,14 +632,16 @@ static BOOL WTHideToolbarBackground(void) {
 }
 
 static BOOL WTHideLogoBackdrop(UIButton *button, NSString *slot) {
-    return [slot isEqual:@"brand"] && !button.selected && WTLogoMode() == 3;
+    return WTLogoUsesCaption(button) || ([slot isEqual:@"brand"] && !button.selected && WTLogoMode() == 3);
 }
 
 static BOOL WTToolbarUsesBackdrop(UIButton *button, NSString *slot) {
-    return WTOn() && slot && ![slot isEqual:@"candidateExpand"] &&
-           (WTHideToolbarBackground() || WTHideLogoBackdrop(button, slot) || WTToolbarFill(button, slot) || WTToolbarMetric(slot, @"size") ||
-            WTToolbarMetric(slot, @"backgroundWidth") || WTToolbarMetric(slot, @"backgroundHeight") ||
-            WTToolbarMetric(slot, @"radius") || objc_getAssociatedObject(button.imageView, &WTLogoImageOpacityKey));
+    if (!WTOn() || !slot || [slot isEqual:@"candidateExpand"]) return NO;
+    if (WTHideToolbarBackground() || WTHideLogoBackdrop(button, slot)) return YES;
+    if ([slot isEqual:@"brandBack"]) return NO;
+    return WTToolbarFill(button, slot) || WTToolbarMetric(slot, @"size") ||
+           WTToolbarMetric(slot, @"backgroundWidth") || WTToolbarMetric(slot, @"backgroundHeight") ||
+           WTToolbarMetric(slot, @"radius");
 }
 
 static void WTSetToolbarBackground(UIButton *button, SEL selector, UIColor *color) {
@@ -695,8 +714,7 @@ static void WTToolbarDisk(UIButton *button, NSString *slot) {
         objc_setAssociatedObject(button, &WTToolbarDiskBaseKey, base, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (![incoming isEqual:UIColor.clearColor]) WTOriginalButtonBackground(button, setter, UIColor.clearColor);
-    if (WTHideToolbarBackground() || WTHideLogoBackdrop(button, slot) ||
-        objc_getAssociatedObject(button.imageView, &WTLogoImageOpacityKey)) {
+    if (WTHideToolbarBackground() || WTHideLogoBackdrop(button, slot)) {
         WTRoundedBackdrop(button, &WTToolbarDiskKey, nil, CGRectZero, 0);
         return;
     }
@@ -716,7 +734,7 @@ static void WTToolbarDisk(UIButton *button, NSString *slot) {
 
 static void WTStyleLaidOutToolbarButton(UIButton *button) {
     NSString *slot = WTToolbarSlot(button);
-    if ([slot isEqual:@"brand"]) WTToolbarButton(button, slot);
+    if (WTIsLogoSlot(slot)) WTToolbarButton(button, slot);
     else WTToolbarDisk(button, slot);
 }
 
@@ -734,7 +752,7 @@ static void WTToolLayout(UIView *view, SEL selector) {
 static CGFloat WTNextToolbarButtonX(UIView *view, UIView *host, UIButton *logo, CGRect logoFrame, CGFloat limit) {
     for (UIView *child in view.subviews) {
         if (child.hidden || child.alpha < 0.01 || child == logo) continue;
-        if ([child isKindOfClass:UIButton.class]) {
+        if ([child isKindOfClass:UIControl.class]) {
             CGRect rect = [host convertRect:child.bounds fromView:child];
             CGFloat x = CGRectGetMinX(rect);
             if (CGRectGetWidth(rect) >= 10 && x > CGRectGetMaxX(logoFrame) - 2 &&
@@ -849,33 +867,60 @@ static void WTLayoutSpace(UIView *key) {
     WTShowNativeCaption(native, &labelOpacity, NO);
 }
 
-static void WTLayoutLogo(UIButton *button) {
+static void WTSetLogoHighlightHidden(UIButton *button, BOOL hidden) {
+    CALayer *layer = WTObject(button, NSSelectorFromString(@"highlightedBackgroundLayer"));
+    if (![layer isKindOfClass:CALayer.class]) return;
+    NSNumber *prior = objc_getAssociatedObject(layer, &WTLogoHighlightKey);
+    if (hidden) {
+        if (!prior) objc_setAssociatedObject(layer, &WTLogoHighlightKey, @(layer.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        layer.hidden = YES;
+    } else if (prior) {
+        layer.hidden = prior.boolValue;
+        objc_setAssociatedObject(layer, &WTLogoHighlightKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static void WTRemoveLogoCaption(UIButton *button) {
+    UIView *overlay = objc_getAssociatedObject(button, &WTLogoOverlayKey);
+    [overlay removeFromSuperview];
+    NSNumber *clips = objc_getAssociatedObject(button, &WTLogoClipKey);
+    if (clips) {
+        button.clipsToBounds = clips.boolValue;
+        objc_setAssociatedObject(button, &WTLogoClipKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    WTSetLogoHighlightHidden(button, WTHideToolbarBackground());
+}
+
+static void WTLayoutLogo(UIButton *button, NSString *slot) {
     NSDictionary *style = WTCurrent[WTLogoKey];
     NSInteger mode = WTLogoMode();
-    BOOL active = WTOn() && !button.selected;
+    BOOL controlCenter = [slot isEqual:@"brandBack"];
     BOOL textMode = mode == 1 || mode == 2;
     CGFloat offsetX = WTCaptionMetric(@"brand", @"offsetX", 0);
     CGFloat offsetY = WTCaptionMetric(@"brand", @"offsetY", 0);
     BOOL shiftedIcon = mode == 0 && (offsetX != 0 || offsetY != 0);
-    NSString *caption = active && textMode && WTValidCaption(style[@"text"]) ? style[@"text"] : nil;
-    UIView *overlay = objc_getAssociatedObject(button, &WTLogoOverlayKey);
+    NSString *caption = textMode && WTValidCaption(style[@"text"]) ? style[@"text"] : nil;
     UIView *host = button.superview;
     while (host.superview && CGRectGetWidth(host.bounds) < CGRectGetWidth(button.bounds) * 2)
         host = host.superview;
-    BOOL visible = host && !button.hidden && button.alpha >= 0.01 && !CGRectIsEmpty(button.bounds);
-    for (UIView *ancestor = button.superview; visible && ancestor && ancestor != host; ancestor = ancestor.superview)
-        visible = !ancestor.hidden && ancestor.alpha >= 0.01;
-    if (!active || !visible || (!caption.length && !shiftedIcon)) {
-        [overlay removeFromSuperview];
-        WTShowNativeCaption(button.imageView, &WTLogoImageOpacityKey, !(active && mode == 3));
+    if (!WTOn() || !host || CGRectIsEmpty(button.bounds) || (!caption.length && !shiftedIcon)) {
+        WTRemoveLogoCaption(button);
         return;
     }
 
-    UIImage *original = objc_getAssociatedObject(button, &WTToolbarOriginalImagesKey)[@(UIControlStateNormal)] ?:
-        objc_getAssociatedObject(button, &WTNativeLogoImageKey) ?: [button imageForState:UIControlStateNormal];
-    UIImage *custom = WTThemeImage(WTCurrent, @"brand");
-    if ([WTCurrent[WTIconAssets][@"brand"][@"hidden"] boolValue]) custom = nil;
-    UIImage *glyph = mode == 2 || shiftedIcon ? custom ?: original : nil;
+    UIImage *glyph = nil;
+    BOOL arrow = controlCenter || button.selected;
+    if (mode == 2 || shiftedIcon) {
+        if (arrow) {
+            glyph = [UIImage systemImageNamed:controlCenter ? @"chevron.up" : @"chevron.down"];
+        } else {
+            UIImage *original = objc_getAssociatedObject(button, &WTToolbarOriginalImagesKey)[@(UIControlStateNormal)] ?:
+                objc_getAssociatedObject(button, &WTNativeLogoImageKey) ?: [button imageForState:UIControlStateNormal];
+            UIImage *custom = WTThemeImage(WTCurrent, @"brand");
+            if ([WTCurrent[WTIconAssets][@"brand"][@"hidden"] boolValue]) custom = nil;
+            glyph = custom ?: original;
+        }
+    }
     CGRect anchor = [host convertRect:button.bounds fromView:button];
     CGFloat right = WTNextToolbarButtonX(host, host, button, anchor, CGRectGetMaxX(host.bounds) - 5);
     CGFloat height = CGRectGetHeight(anchor);
@@ -884,35 +929,55 @@ static void WTLayoutLogo(UIButton *button) {
     CGFloat iconSize = MIN(height, WTCaptionMetric(@"brand", @"iconSize", 18));
     CGFloat gap = WTCaptionMetric(@"brand", @"gap", 4);
     CGFloat contentWidth = WTCaptionContentWidth(caption, font, glyph, iconSize, gap);
-    BOOL backdrop = textMode && [style[@"background"] boolValue] && !WTHideToolbarBackground();
+    BOOL backdrop = !arrow && textMode && [style[@"background"] boolValue] && !WTHideToolbarBackground();
     CGFloat backgroundWidth = backdrop ? WTCaptionMetric(@"logoText", @"backgroundWidth", 92) : 0;
-    CGFloat left = CGRectGetMinX(anchor);
     CGFloat maxX = MAX(CGRectGetMaxX(anchor), right);
     CGFloat minX = CGRectGetMinX(host.bounds);
     CGFloat width = MIN(MAX(contentWidth + 8, backgroundWidth), maxX - minX);
-    left = MIN(MAX(minX, left + offsetX), maxX - width);
+    CGFloat left = MIN(MAX(minX, CGRectGetMinX(anchor) + offsetX), maxX - width);
     if (width < 12) {
-        [overlay removeFromSuperview];
-        WTShowNativeCaption(button.imageView, &WTLogoImageOpacityKey, YES);
+        WTRemoveLogoCaption(button);
         return;
     }
 
     CGFloat inkHeight = MAX(glyph ? iconSize : 0, caption.length ? ceil(font.lineHeight) : 0);
     CGFloat paddingY = MAX(0, (height - inkHeight) / 2);
     CGFloat y = MIN(paddingY, MAX(-paddingY, offsetY));
-    overlay = WTCaptionOverlay(button, &WTLogoOverlayKey);
-    if (overlay.superview != host) [host addSubview:overlay];
-    overlay.frame = CGRectMake(left + 4, CGRectGetMinY(anchor) + y, width - 8, height);
+    UIView *overlay = WTCaptionOverlay(button, &WTLogoOverlayKey);
+    if (overlay.superview != button) {
+        objc_setAssociatedObject(button, &WTLogoClipKey, @(button.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [button addSubview:overlay];
+    }
+    button.clipsToBounds = NO;
+    overlay.frame = [button convertRect:CGRectMake(left + 4, CGRectGetMinY(anchor) + y, width - 8, height) fromView:host];
     BOOL dark = WTDark(button);
     UIColor *textColor = WTElementColor(WTCurrent, dark, @"brand", @"textTint") ?: WTTintForView(button) ?: UIColor.labelColor;
-    UIColor *iconColor = WTElementColor(WTCurrent, dark, @"brand", @"tint");
+    UIColor *iconColor = WTElementColor(WTCurrent, dark, @"brand", @"tint") ?: (arrow ? textColor : nil);
     WTDrawCaption(overlay, caption, font, glyph, textColor, iconColor, iconSize, gap);
     CGFloat w = MIN(width, backgroundWidth);
     CGFloat h = MIN(height, WTCaptionMetric(@"logoText", @"backgroundHeight", 30));
     CGFloat radius = WTCaptionMetric(@"logoText", @"radius", 10);
     UIColor *fill = WTElementColor(WTCurrent, dark, @"logoText", @"fill") ?: UIColor.tertiarySystemFillColor;
     WTRoundedBackdrop(overlay, &WTToolbarDiskKey, backdrop ? fill : nil, CGRectMake(-4, (height - h) / 2, w, h), radius);
-    WTShowNativeCaption(button.imageView, &WTLogoImageOpacityKey, NO);
+    WTSetLogoHighlightHidden(button, YES);
+}
+
+static BOOL WTLogoPointInside(UIButton *button, SEL selector, CGPoint point, UIEvent *event) {
+    if (WTOriginalButtonPointInside(button, selector, point, event)) return YES;
+    if (!WTLogoUsesCaption(button) || button.hidden || button.alpha < 0.01 || !button.enabled) return NO;
+    UIView *overlay = objc_getAssociatedObject(button, &WTLogoOverlayKey);
+    return CGRectContainsPoint(CGRectInset(overlay.frame, -4, 0), point);
+}
+
+static void WTLogoSelection(UIButton *button, SEL selector, BOOL selected) {
+    WTOriginalLogoSelection(button, selector, selected);
+    NSString *slot = WTToolbarSlot(button);
+    if (WTIsLogoSlot(slot)) WTToolbarButton(button, slot);
+}
+
+static void WTControlCenterLayout(UIView *view, SEL selector) {
+    WTOriginalControlCenterLayout(view, selector);
+    WTToolbarButton(WTObject(view, NSSelectorFromString(@"backButton")), @"brandBack");
 }
 
 static BOOL WTSameToolbarImage(UIImage *first, UIImage *second) {
@@ -942,30 +1007,32 @@ static void WTToolbarButton(id view, NSString *slot) {
 
     NSDictionary *originals = objc_getAssociatedObject(control, &WTToolbarOriginalImagesKey);
     NSDictionary *replacements = objc_getAssociatedObject(control, &WTToolbarReplacementsKey);
-    const UIControlState states[] = { UIControlStateNormal, UIControlStateSelected };
-    for (NSUInteger i = 0; i < sizeof(states) / sizeof(states[0]); i++) {
+    if (WTIsLogoSlot(slot)) WTLayoutLogo(control, slot);
+    const UIControlState states[] = { UIControlStateNormal, UIControlStateSelected,
+                                    UIControlStateHighlighted, UIControlStateSelected | UIControlStateHighlighted };
+    NSUInteger count = WTIsLogoSlot(slot) ? sizeof(states) / sizeof(states[0]) : 2;
+    for (NSUInteger i = 0; i < count; i++) {
         UIControlState state = states[i];
         if (!WTToolbarState(slot, state)) continue;
         UIImage *current = [control imageForState:state];
         UIImage *oldReplacement = replacements[@(state)];
         BOOL wasReplaced = oldReplacement && WTSameToolbarImage(current, oldReplacement);
         UIImage *base = wasReplaced ? originals[@(state)] : current;
-        UIImage *replacement = WTToolbarReplacement(control, slot, base);
+        UIImage *replacement = WTToolbarReplacement(control, slot, base, state);
         if ((wasReplaced && replacement != oldReplacement) ||
             (!wasReplaced && !WTSameToolbarImage(current, replacement ?: base)))
             WTApplyToolbarImage(control, @selector(setImage:forState:), base, state);
     }
 
     // Native code also sets these two states on some toolbar buttons.
-    for (NSNumber *number in [originals.allKeys copy]) {
+    for (NSNumber *number in WTIsLogoSlot(slot) ? @[] : [originals.allKeys copy]) {
         UIControlState state = number.unsignedIntegerValue;
         if (!(state & UIControlStateHighlighted)) continue;
         UIImage *base = originals[number];
-        UIImage *replacement = WTToolbarReplacement(control, slot, base);
+        UIImage *replacement = WTToolbarReplacement(control, slot, base, state);
         if (replacements[number] != replacement)
             WTApplyToolbarImage(control, @selector(setImage:forState:), base, state);
     }
-    if ([slot isEqual:@"brand"]) WTLayoutLogo(control);
     WTToolbarDisk(control, slot);
 }
 
@@ -993,6 +1060,40 @@ static void WTUpdatePanelColor(UIView *view) {
     WTRoundedBackdrop(view, &WTPanelColorLayerKey, background, view.bounds, 24);
 }
 
+static BOOL WTKeyboardViewFlag(id view, SEL selector) {
+    Method method = view ? class_getInstanceMethod(object_getClass(view), selector) : NULL;
+    if (!method || method_getNumberOfArguments(method) != 2) return NO;
+    char type[8] = {0};
+    method_getReturnType(method, type, sizeof(type));
+    return (type[0] == 'B' || type[0] == 'c') && ((BOOL (*)(id, SEL))objc_msgSend)(view, selector);
+}
+
+static void WTClosePreviewPanels(UIView *input) {
+    if (!input.window) return;
+    Class rootClass = NSClassFromString(@"WBRootInputView");
+    UIView *root = input;
+    while (root && ![root isKindOfClass:rootClass]) root = root.superview;
+    if (!root) return;
+    WTPreviewResetPending = NO;
+    id hosting = WTObject(input, NSSelectorFromString(@"hosting"));
+    id bundle = WTObject(hosting, NSSelectorFromString(@"hostBundleID"));
+    if (!WTConsumePreviewRequest([bundle isKindOfClass:NSString.class] ? bundle : nil)) return;
+
+    if (WTKeyboardViewFlag(root, NSSelectorFromString(@"isShowingControlCenter"))) {
+        SEL hide = NSSelectorFromString(@"hideControlCenterWithAnimated:");
+        if ([root respondsToSelector:hide]) ((void (*)(id, SEL, BOOL))objc_msgSend)(root, hide, NO);
+    }
+    if (WTKeyboardViewFlag(input, NSSelectorFromString(@"showingBottomPanel"))) {
+        SEL hide = NSSelectorFromString(@"hideBottomPanelWithAnimated:completion:");
+        if ([input respondsToSelector:hide]) ((void (*)(id, SEL, BOOL, id))objc_msgSend)(input, hide, NO, nil);
+    }
+    if (WTKeyboardViewFlag(input, NSSelectorFromString(@"candidateExpandViewVisible"))) {
+        SEL close = NSSelectorFromString(@"setCandidateExpandViewVisible:");
+        if ([input respondsToSelector:close]) ((void (*)(id, SEL, BOOL))objc_msgSend)(input, close, NO);
+    }
+    WTLog(@"opened keyboard preview with native panels dismissed");
+}
+
 static void WTInputLayout(UIView *view, SEL selector) {
     WTOriginalInputLayout(view, selector);
     if (view.window && WTInputRoot != view) {
@@ -1002,6 +1103,10 @@ static void WTInputLayout(UIView *view, SEL selector) {
     }
     WTToolbarButton(WTObject(view, NSSelectorFromString(@"logoButton")), @"brand");
     WTUpdatePanelColor(view);
+    if (WTPreviewResetPending && view.window) {
+        __weak UIView *input = view;
+        dispatch_async(dispatch_get_main_queue(), ^{ WTClosePreviewPanels(input); });
+    }
 }
 
 static void WTUpdateAppearance(UIView *view, NSString *name) {
@@ -1297,6 +1402,8 @@ static void WTKeyboardDidAppear(id controller, SEL selector, BOOL animated) {
     WTOriginalDidAppear(controller, selector, animated);
     WTKeyboardController = controller;
     WTLastAppliedRoot = nil;
+    WTPreviewResetPending = YES;
+    WTClosePreviewPanels(WTInputRoot);
     WTLog(@"keyboard appeared");
     WTObserveVisibleSettings();
     WTReloadKeyboard(@"appear", NO);
@@ -1371,6 +1478,19 @@ void WTInstallKeyboardTheme(void) {
         WTOriginalButtonBackground = (void (*)(UIButton *, SEL, UIColor *))method_getImplementation(buttonBackground);
         class_replaceMethod(button, backgroundSetter, (IMP)WTSetToolbarBackground, method_getTypeEncoding(buttonBackground));
     }
+    Method pointInside = class_getInstanceMethod(button, @selector(pointInside:withEvent:));
+    char pointArgument[32] = {0}, eventArgument[8] = {0};
+    if (pointInside && method_getNumberOfArguments(pointInside) == 4) {
+        method_getArgumentType(pointInside, 2, pointArgument, sizeof(pointArgument));
+        method_getArgumentType(pointInside, 3, eventArgument, sizeof(eventArgument));
+    }
+    if (strncmp(pointArgument, "{CGPoint=dd}", 12) == 0 && eventArgument[0] == '@')
+        WTOriginalButtonPointInside = (BOOL (*)(UIButton *, SEL, CGPoint, UIEvent *))
+            WTReplaceMethod(button, @selector(pointInside:withEvent:), (IMP)WTLogoPointInside, 'B', 4);
+    WTOriginalLogoSelection = (void (*)(UIButton *, SEL, BOOL))WTReplaceMethod(button,
+        @selector(setSelected:), (IMP)WTLogoSelection, 'v', 3);
+    WTOriginalControlCenterLayout = (void (*)(UIView *, SEL))WTReplaceMethod(NSClassFromString(@"WBControlCenterView"),
+        @selector(layoutSubviews), (IMP)WTControlCenterLayout, 'v', 2);
     WTOriginalButtonLayout = (void (*)(UIView *, SEL))WTReplaceMethod(button, @selector(layoutSubviews),
                                                       (IMP)WTButtonLayout, 'v', 2);
     WTOriginalToolLayout = (void (*)(UIView *, SEL))WTReplaceMethod(WTToolBarButtonClass, @selector(layoutSubviews),
@@ -1405,6 +1525,12 @@ void WTInstallKeyboardTheme(void) {
     NSString *notification = (__bridge NSString *)WTReloadNotification;
     uint32_t status = notify_register_dispatch(notification.UTF8String, &reloadToken, dispatch_get_main_queue(),
         ^(__unused int token) { WTReloadKeyboard(@"notification", YES); });
+    int previewToken = NOTIFY_TOKEN_INVALID;
+    notify_register_dispatch([(__bridge NSString *)WTPreviewNotification UTF8String], &previewToken,
+        dispatch_get_main_queue(), ^(__unused int token) {
+            WTPreviewResetPending = YES;
+            WTClosePreviewPanels(WTInputRoot);
+        });
     WTLog(@"hooks appear=%d/%d disappear=%d layout=%d key=%d fill=%d edge=%d font=%d/%d icon=%d return=%d toolbar=%d/%d logo=%d candidate=%d/%d/%d notify=%u",
           WTOriginalKeyboardAppear != NULL, WTOriginalDidAppear != NULL, WTOriginalDidDisappear != NULL,
           WTOriginalInputLayout != NULL, WTOriginalKeyLayout != NULL, WTOriginalBackground != NULL,

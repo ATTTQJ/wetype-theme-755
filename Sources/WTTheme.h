@@ -18,8 +18,12 @@ typedef NS_ENUM(NSInteger, WTReturnStyle) {
     WTReturnOriginal, WTReturnCustomText, WTReturnCustomImage
 };
 FOUNDATION_EXPORT CFStringRef const WTReloadNotification;
+FOUNDATION_EXPORT CFStringRef const WTPreviewNotification;
+FOUNDATION_EXPORT void WTRequestKeyboardPreview(void);
+FOUNDATION_EXPORT BOOL WTConsumePreviewRequest(NSString *hostBundleID);
 
 FOUNDATION_EXPORT NSDictionary *WTDefaults(void);
+FOUNDATION_EXPORT NSDictionary *WTValidatedSettings(NSDictionary *saved);
 FOUNDATION_EXPORT NSDictionary *WTReadSettings(void);
 FOUNDATION_EXPORT NSDictionary *WTReadSettingsWithStatus(NSString **status);
 FOUNDATION_EXPORT NSString *const WTVersion;
@@ -27,6 +31,7 @@ FOUNDATION_EXPORT void WTStartDiagnostics(BOOL keyboard);
 FOUNDATION_EXPORT void WTLog(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
 FOUNDATION_EXPORT void WTReadDiagnosticReport(void (^completion)(NSString *report));
 FOUNDATION_EXPORT UIViewController *WTDiagnosticsController(void);
+FOUNDATION_EXPORT UITableViewController *WTBackupController(NSDictionary *settings, BOOL (^save)(NSDictionary *values));
 FOUNDATION_EXPORT BOOL WTStoreAvailable(void);
 FOUNDATION_EXPORT BOOL WTSaveSettings(NSDictionary *settings, NSError **error);
 FOUNDATION_EXPORT NSURL *WTContainerURL(void);

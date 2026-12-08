@@ -46,10 +46,17 @@
     else [self showKeyboardPreview];
 }
 
+- (BOOL)focusPreviewField {
+    if (self.previewField.isFirstResponder) return YES;
+    if (![self.previewField becomeFirstResponder]) return NO;
+    WTRequestKeyboardPreview();
+    return YES;
+}
+
 - (BOOL)showKeyboardPreview {
     UIViewController *page = self.topViewController;
     if (!page.viewIfLoaded.window || self.presentedViewController) return NO;
-    if (self.previewItem == page.navigationItem) return [self.previewField becomeFirstResponder];
+    if (self.previewItem == page.navigationItem) return [self focusPreviewField];
     [self hideKeyboardPreview];
 
     if (!self.previewField) {
@@ -75,7 +82,7 @@
     item.leftBarButtonItem.accessibilityLabel = @"收起键盘预览";
     item.leftBarButtonItem.accessibilityHint = nil;
     [self.navigationBar layoutIfNeeded];
-    if ([self.previewField becomeFirstResponder]) return YES;
+    if ([self focusPreviewField]) return YES;
     [self hideKeyboardPreview];
     return NO;
 }
@@ -193,11 +200,11 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return WTSettingsSectionCount; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@4, @9, @2, @1, @5, @1][section] integerValue];
+    return [@[@4, @9, @2, @1, @5, @2][section] integerValue];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @[@"主题与配色", @"键帽与按键", @"工具栏与候选", @"声音", @"生效与诊断", @"恢复默认"][section];
+    return @[@"主题与配色", @"键帽与按键", @"工具栏与候选", @"声音", @"生效与诊断", @"配置管理"][section];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
@@ -316,8 +323,9 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
             cell.textLabel.textColor = UIColor.linkColor;
         }
     } else {
-        cell.textLabel.text = @"恢复默认设置";
-        cell.textLabel.textColor = UIColor.systemRedColor;
+        cell.textLabel.text = path.row == 0 ? @"配置备份与恢复" : @"恢复默认设置";
+        if (path.row == 0) cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        else cell.textLabel.textColor = UIColor.systemRedColor;
     }
     return cell;
 }
@@ -501,7 +509,9 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
     BOOL (^save)(NSDictionary *) = ^BOOL(NSDictionary *values) { return [weakSelf save:values]; };
     UITableViewCell *cell = [tableView cellForRowAtIndexPath:path];
     UIViewController *detail = nil;
-    if (path.section == WTSettingsSectionReset) {
+    if (path.section == WTSettingsSectionReset && path.row == 0) {
+        detail = WTBackupController(self.values, save);
+    } else if (path.section == WTSettingsSectionReset) {
         NSMutableDictionary *defaults = [WTDefaults() mutableCopy];
         defaults[@"favoriteColors"] = self.values[@"favoriteColors"] ?: @[];
         defaults[@"colorHistory"] = self.values[@"colorHistory"] ?: @{};
