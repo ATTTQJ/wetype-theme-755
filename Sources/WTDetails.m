@@ -56,10 +56,15 @@
     } else {
         NSArray *role = self.colors[path.row];
         cell.textLabel.text = role[1];
-        UIView *swatch = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 24, 24)];
-        swatch.backgroundColor = WTThemeColor(self.values, path.section != 0, role[0]);
-        swatch.layer.cornerRadius = 12;
-        cell.accessoryView = swatch;
+        UIColor *color = WTThemeColor(self.values, path.section != 0, role[0]);
+        if (color) {
+            UIView *swatch = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 24, 24)];
+            swatch.backgroundColor = color;
+            swatch.layer.cornerRadius = 12;
+            cell.accessoryView = swatch;
+        } else {
+            cell.detailTextLabel.text = @"输入法原色";
+        }
     }
     return cell;
 }
@@ -105,13 +110,31 @@
         [self presentViewController:options animated:YES completion:nil];
     } else {
         self.selectedKey = [self colorKey:path];
-        UIColorPickerViewController *picker = [UIColorPickerViewController new];
-        picker.title = source.textLabel.text;
-        picker.delegate = self;
-        picker.supportsAlpha = NO;
-        picker.selectedColor = WTThemeColor(self.values, path.section != 0, self.colors[path.row][0]);
-        [self presentViewController:picker animated:YES completion:nil];
+        if (!self.values[WTCustomColors][self.selectedKey]) {
+            [self showColorPickerForRow:path title:source.textLabel.text];
+            return;
+        }
+        UIAlertController *options = [UIAlertController alertControllerWithTitle:source.textLabel.text
+                                         message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+        [options addAction:[UIAlertAction actionWithTitle:@"调整颜色" style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *action) { [self showColorPickerForRow:path title:source.textLabel.text]; }]];
+        [options addAction:[UIAlertAction actionWithTitle:@"跟随配色预设" style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *action) { [self storeValue:nil group:WTCustomColors key:self.selectedKey]; }]];
+        [options addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        options.popoverPresentationController.sourceView = source;
+        options.popoverPresentationController.sourceRect = source.bounds;
+        [self presentViewController:options animated:YES completion:nil];
     }
+}
+
+- (void)showColorPickerForRow:(NSIndexPath *)path title:(NSString *)title {
+    UIColorPickerViewController *picker = [UIColorPickerViewController new];
+    picker.title = title;
+    picker.delegate = self;
+    picker.supportsAlpha = NO;
+    UIColor *initial = WTThemeColor(self.values, path.section != 0, self.colors[path.row][0]);
+    if (initial) picker.selectedColor = initial;
+    [self presentViewController:picker animated:YES completion:nil];
 }
 
 - (void)colorPickerViewControllerDidFinish:(UIColorPickerViewController *)picker {

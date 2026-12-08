@@ -11,7 +11,7 @@
 #define WT_APP_GROUP ""
 #endif
 
-NSString *const WTVersion = @"0.2.2";
+NSString *const WTVersion = @"0.2.3";
 NSString *const WTEnabled = @"enabled";
 NSString *const WTPalette = @"palette";
 NSString *const WTRadius = @"radius";
@@ -32,7 +32,7 @@ NSString *WTAcknowledgementName(NSString *revision) {
 }
 
 NSDictionary *WTDefaults(void) {
-    return @{WTEnabled:@NO, WTPalette:@1, WTRadius:@9, WTGap:@0, WTFont:@0, WTIcons:@0,
+    return @{WTEnabled:@NO, WTPalette:@(WTPaletteOriginal), WTRadius:@9, WTGap:@0, WTFont:@0, WTIcons:@0,
              WTAutoReload:@YES, WTCustomColors:@{}, WTFontAsset:@{}, WTIconAssets:@{}};
 }
 
@@ -79,7 +79,7 @@ NSDictionary *WTReadSettingsWithStatus(NSString **status) {
     }
     if (status) *status = @"ok";
     NSMutableDictionary *valid = [WTDefaults() mutableCopy];
-    NSDictionary *maximum = @{WTEnabled:@1, WTPalette:@2, WTRadius:@14, WTGap:@3, WTFont:@2,
+    NSDictionary *maximum = @{WTEnabled:@1, WTPalette:@(WTPaletteOriginal), WTRadius:@14, WTGap:@3, WTFont:@2,
                               WTIcons:@1, WTAutoReload:@1, WTLiveApply:@1};
     for (NSString *key in maximum) {
         NSNumber *number = saved[key];
@@ -130,8 +130,8 @@ UIColor *WTThemeColor(NSDictionary *settings, BOOL dark, NSString *role) {
                                           blue:[rgba[2] doubleValue] alpha:[rgba[3] doubleValue]];
     }
     NSInteger palette = [settings[WTPalette] integerValue];
+    if (palette == WTPaletteOriginal || [role isEqualToString:@"background"]) return nil;
     if ([role isEqualToString:@"text"]) return WTIconColor(palette, dark);
-    if ([role isEqualToString:@"background"]) return WTColor(dark ? 0x242731 : 0xe8ecf2);
     return WTKeyColor(palette, dark, [role isEqualToString:@"function"], [role isEqualToString:@"pressed"]);
 }
 

@@ -64,7 +64,7 @@
 }
 
 - (NSArray<NSString *> *)optionsForKey:(NSString *)key {
-    if ([key isEqualToString:WTPalette]) return @[@"石墨", @"雾蓝", @"松绿"];
+    if ([key isEqualToString:WTPalette]) return @[@"石墨", @"雾蓝", @"松绿", @"输入法默认"];
     if ([key isEqualToString:WTFont]) return @[@"输入法默认", @"系统中等", @"系统圆体"];
     return @[@"原有图标", @"系统符号"];
 }
@@ -347,9 +347,11 @@
     UIAlertController *picker = [UIAlertController alertControllerWithTitle:cell.textLabel.text message:nil
                                                      preferredStyle:UIAlertControllerStyleActionSheet];
     NSArray *options = [self optionsForKey:key];
-    for (NSInteger i = 0; i < (NSInteger)options.count; i++) {
-        [picker addAction:[UIAlertAction actionWithTitle:options[i] style:UIAlertActionStyleDefault
-             handler:^(__unused UIAlertAction *action) { [self setValue:@(i) forThemeKey:key]; }]];
+    BOOL palette = [key isEqualToString:WTPalette];
+    for (NSUInteger row = 0; row < options.count; row++) {
+        NSUInteger index = palette ? (row + WTPaletteOriginal) % options.count : row;
+        [picker addAction:[UIAlertAction actionWithTitle:options[index] style:UIAlertActionStyleDefault
+             handler:^(__unused UIAlertAction *action) { [self setValue:@(index) forThemeKey:key]; }]];
     }
     if ([key isEqualToString:WTFont]) {
         [picker addAction:[UIAlertAction actionWithTitle:@"从文件导入 TTF / OTF" style:UIAlertActionStyleDefault

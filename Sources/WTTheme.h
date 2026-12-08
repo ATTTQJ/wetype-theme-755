@@ -2,6 +2,7 @@
 
 FOUNDATION_EXPORT NSString *const WTEnabled;
 FOUNDATION_EXPORT NSString *const WTPalette;
+enum { WTPaletteOriginal = 3 };
 FOUNDATION_EXPORT NSString *const WTRadius;
 FOUNDATION_EXPORT NSString *const WTGap;
 FOUNDATION_EXPORT NSString *const WTFont;

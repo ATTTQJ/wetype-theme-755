@@ -82,12 +82,12 @@ static UIColor *WTBackground(id key, SEL selector) {
     if (!WTOn() || !original || !name.length) return original;
     BOOL mainKey = name.length == 1 || [name isEqualToString:@"SPACE"];
     return WTThemeColor(WTCurrent, WTDark(key), WTHighlighted(key) ? @"pressed" :
-                        mainKey ? @"letter" : @"function");
+                        mainKey ? @"letter" : @"function") ?: original;
 }
 
 static UIColor *WTTextTint(id key, SEL selector) {
     UIColor *original = WTOriginalTint(key, selector);
-    return WTOn() && original ? WTTintForView(key) : original;
+    return WTOn() && original ? (WTTintForView(key) ?: original) : original;
 }
 
 static UIFont *WTMainFont(id key, SEL selector) {
@@ -154,7 +154,12 @@ static UIImage *WTKeyIcon(id key, SEL selector) {
     UIImage *custom = WTThemeImage(WTCurrent, slot);
     if (!custom && [slot isEqualToString:@"deletePressed"]) custom = WTThemeImage(WTCurrent, @"delete");
     UIImage *rendered = WTFitIcon(custom, original.size);
-    if (!rendered && [WTCurrent[WTIcons] boolValue]) rendered = WTSymbol(symbol, original.size, WTTintForView(key));
+    if (!rendered && symbol.length && [WTCurrent[WTIcons] boolValue]) {
+        UIColor *tint = WTTintForView(key);
+        if (!tint && WTOriginalTint)
+            tint = WTOriginalTint(key, NSSelectorFromString(@"tintColorForCurrentState"));
+        rendered = WTSymbol(symbol, original.size, tint ?: UIColor.labelColor);
+    }
     return rendered ?: original;
 }
 
@@ -197,10 +202,11 @@ static void WTKeyLayout(id key, SEL selector) {
 static void WTToolbarButton(UIView *button, NSString *slot, NSString *symbol) {
     if (![button isKindOfClass:UIView.class]) return;
     UIColor *baseTint = objc_getAssociatedObject(button, &WTBaseTintKey);
-    if (WTOn()) {
+    UIColor *themeTint = WTOn() ? WTTintForView(button) : nil;
+    if (themeTint) {
         if (!baseTint) objc_setAssociatedObject(button, &WTBaseTintKey, button.tintColor,
                                                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        button.tintColor = WTTintForView(button);
+        button.tintColor = themeTint;
     } else if (baseTint) {
         button.tintColor = baseTint;
         objc_setAssociatedObject(button, &WTBaseTintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -213,7 +219,7 @@ static void WTToolbarButton(UIView *button, NSString *slot, NSString *symbol) {
     if ((custom || usePreset) && !control.selected && !control.highlighted) {
         UIImage *icon = baseIcon ?: [control imageForState:UIControlStateNormal];
         UIImage *replacement = WTFitIcon(custom, icon.size);
-        if (!replacement && usePreset) replacement = WTSymbol(symbol, icon.size, WTTintForView(button));
+        if (!replacement && usePreset) replacement = WTSymbol(symbol, icon.size, button.tintColor ?: UIColor.labelColor);
         if (replacement) {
             if (!baseIcon) objc_setAssociatedObject(control, &WTBaseIconKey, icon,
                                                    OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -240,11 +246,11 @@ static void WTInputLayout(UIView *view, SEL selector) {
     }
     WTToolbarButton(WTObject(view, NSSelectorFromString(@"logoButton")), @"brand", nil);
     id base = objc_getAssociatedObject(view, &WTBaseBackgroundKey);
-    NSString *background = WTDark(view) ? @"dark.background" : @"light.background";
-    if (WTOn() && WTCurrent[WTCustomColors][background]) {
+    UIColor *background = WTOn() ? WTThemeColor(WTCurrent, WTDark(view), @"background") : nil;
+    if (background) {
         if (!base) objc_setAssociatedObject(view, &WTBaseBackgroundKey, view.backgroundColor ?: NSNull.null,
                                                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        view.backgroundColor = WTThemeColor(WTCurrent, WTDark(view), @"background");
+        view.backgroundColor = background;
     } else if (base) {
         view.backgroundColor = base == NSNull.null ? nil : base;
         objc_setAssociatedObject(view, &WTBaseBackgroundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
