@@ -17,6 +17,8 @@ static NSString *(*WTOriginalReturnText)(id, SEL);
 static Class WTReturnKeyClass;
 static void (*WTOriginalToolbarAppearance)(id, SEL);
 static void (*WTOriginalInputLayout)(id, SEL);
+static void (*WTOriginalBottomPanelAnimating)(UIView *, SEL, BOOL);
+static BOOL WTKeyboardViewFlag(id view, SEL selector);
 static void (*WTOriginalControlCenterLayout)(UIView *, SEL);
 static void (*WTOriginalLogoSelection)(UIButton *, SEL, BOOL);
 static BOOL (*WTOriginalButtonPointInside)(UIButton *, SEL, CGPoint, UIEvent *);
@@ -55,6 +57,7 @@ static char WTNativeLogoImageKey;
 static char WTLogoOverlayKey;
 static char WTLogoClipKey;
 static char WTLogoHighlightKey;
+static char WTLogoArrowDiskKey;
 static char WTSpaceOverlayKey;
 static char WTToolbarBackgroundImagesKey;
 static void WTLayoutSpace(UIView *key);
@@ -749,20 +752,79 @@ static void WTToolLayout(UIView *view, SEL selector) {
     WTStyleLaidOutToolbarButton((UIButton *)view);
 }
 
-static CGFloat WTNextToolbarButtonX(UIView *view, UIView *host, UIButton *logo, CGRect logoFrame, CGFloat limit) {
+static void WTInspectLogoRow(UIView *view, UIView *host, UIButton *logo, CGRect anchor,
+                             CGFloat *right, UIButton *__autoreleasing *peer) {
     for (UIView *child in view.subviews) {
         if (child.hidden || child.alpha < 0.01 || child == logo) continue;
         if ([child isKindOfClass:UIControl.class]) {
             CGRect rect = [host convertRect:child.bounds fromView:child];
             CGFloat x = CGRectGetMinX(rect);
-            if (CGRectGetWidth(rect) >= 10 && x > CGRectGetMaxX(logoFrame) - 2 &&
-                fabs(CGRectGetMidY(rect) - CGRectGetMidY(logoFrame)) <= CGRectGetHeight(logoFrame) * 0.5)
-                limit = MIN(limit, x - 5);
+            CGFloat width = CGRectGetWidth(rect);
+            CGFloat height = CGRectGetHeight(rect);
+            CGFloat centerOffset = fabs(CGRectGetMidY(rect) - CGRectGetMidY(anchor));
+            if (width < 10 || x <= CGRectGetMaxX(anchor) - 2 || centerOffset > CGRectGetHeight(anchor) * 0.5) continue;
+            *right = MIN(*right, x - 5);
+            BOOL circle = [child isKindOfClass:UIButton.class] && height >= 24 &&
+                          height <= CGRectGetHeight(anchor) * 1.25 && fabs(width - height) <= height * 0.2;
+            if (circle && (!*peer || x < CGRectGetMinX([host convertRect:(*peer).bounds fromView:*peer])))
+                *peer = (UIButton *)child;
         } else if (child.subviews.count) {
-            limit = WTNextToolbarButtonX(child, host, logo, logoFrame, limit);
+            WTInspectLogoRow(child, host, logo, anchor, right, peer);
         }
     }
-    return limit;
+}
+
+typedef struct {
+    CGFloat width;
+    CGFloat height;
+    CGFloat radius;
+    CGFloat iconSize;
+} WTToolbarShape;
+
+static WTToolbarShape WTLogoArrowShape(UIButton *button, UIButton *peer, CGFloat rowHeight) {
+    CALayer *disk = objc_getAssociatedObject(peer, &WTToolbarDiskKey);
+    CGSize size = disk ? disk.bounds.size : peer ? peer.bounds.size : CGSizeZero;
+    if (size.width < 12 || size.height < 12) {
+        CGFloat diameter = MIN(CGRectGetWidth(button.bounds), CGRectGetHeight(button.bounds));
+        if (diameter < 12) diameter = rowHeight;
+        size = CGSizeMake(diameter, diameter);
+    }
+    NSNumber *width = WTElementMetric(WTCurrent, @"toolbarAll", @"backgroundWidth");
+    NSNumber *height = WTElementMetric(WTCurrent, @"toolbarAll", @"backgroundHeight");
+    CGFloat w = MIN(rowHeight, !disk && width ? width.doubleValue : size.width);
+    CGFloat h = MIN(rowHeight, !disk && height ? height.doubleValue : size.height);
+    NSNumber *radius = WTElementMetric(WTCurrent, @"toolbarAll", @"radius");
+    CGFloat rounded = disk ? disk.cornerRadius : radius ? radius.doubleValue : MIN(w, h) / 2;
+    CGSize image = peer ? peer.imageView.bounds.size : CGSizeZero;
+    CGFloat symbol = MAX(image.width, image.height);
+    if (symbol < 8 || symbol > 32) {
+        image = peer.currentImage.size;
+        symbol = MAX(image.width, image.height);
+    }
+    if (symbol < 8 || symbol > 32) symbol = 18;
+    return (WTToolbarShape){w, h, rounded, MIN(MIN(w, h), symbol)};
+}
+
+static UIColor *WTLogoArrowFill(UIButton *button, UIButton *peer) {
+    CALayer *custom = objc_getAssociatedObject(peer, &WTToolbarDiskKey);
+    if (custom.backgroundColor) return [UIColor colorWithCGColor:custom.backgroundColor];
+    UIColor *global = WTToolbarFill(button, @"toolbarAll");
+    if (global) return global;
+    UIColor *native = peer.backgroundColor;
+    if (native && CGColorGetAlpha(native.CGColor) > 0) return native;
+    id original = objc_getAssociatedObject(button, &WTToolbarDiskBaseKey);
+    if ([original isKindOfClass:UIColor.class] && CGColorGetAlpha(((UIColor *)original).CGColor) > 0) return original;
+    return UIColor.tertiarySystemFillColor;
+}
+
+static UIImage *WTLogoArrowImage(BOOL up) {
+    static UIImage *downImage, *upImage;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        downImage = [UIImage systemImageNamed:@"chevron.down"];
+        upImage = [UIImage systemImageNamed:@"chevron.up"];
+    });
+    return up ? upImage : downImage;
 }
 
 static void WTShowNativeCaption(UIView *view, const void *key, BOOL visible) {
@@ -807,23 +869,35 @@ static CGFloat WTCaptionContentWidth(NSString *text, UIFont *font, UIImage *glyp
            (text.length ? ceil([text sizeWithAttributes:@{NSFontAttributeName:font}].width) : 0);
 }
 
-static void WTDrawCaption(UIView *overlay, NSString *text, UIFont *font, UIImage *glyph,
-                          UIColor *textColor, UIColor *iconColor, CGFloat iconSize, CGFloat gap) {
+static void WTDrawCaptionInColumn(UIView *overlay, NSString *text, UIFont *font, UIImage *glyph,
+                                 UIColor *textColor, UIColor *iconColor, CGFloat iconSize, CGFloat column, CGFloat gap) {
+    static char sourceKey, tintKey;
     CGSize bounds = overlay.bounds.size;
     UIImageView *image = (UIImageView *)[overlay viewWithTag:1];
-    image.hidden = glyph == nil;
-    CGFloat shownIcon = glyph ? MIN(iconSize, bounds.width) : 0;
-    image.frame = CGRectMake(0, (bounds.height - shownIcon) / 2, shownIcon, shownIcon);
-    if (image.image != glyph || iconColor) {
+    if (image.hidden != (glyph == nil)) image.hidden = glyph == nil;
+    CGFloat shownIcon = glyph ? MIN(iconSize, MIN(column, bounds.width)) : 0;
+    CGRect imageFrame = CGRectMake((column - shownIcon) / 2, (bounds.height - shownIcon) / 2, shownIcon, shownIcon);
+    if (!CGRectEqualToRect(image.frame, imageFrame)) image.frame = imageFrame;
+    UIImage *previous = objc_getAssociatedObject(image, &sourceKey);
+    UIColor *previousTint = objc_getAssociatedObject(image, &tintKey);
+    if (previous != glyph || (previousTint != iconColor && ![previousTint isEqual:iconColor])) {
         image.image = iconColor ? [glyph imageWithTintColor:iconColor renderingMode:UIImageRenderingModeAlwaysOriginal] :
                                  [glyph imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+        objc_setAssociatedObject(image, &sourceKey, glyph, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(image, &tintKey, iconColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     UILabel *label = (UILabel *)[overlay viewWithTag:2];
-    if (![label.text isEqual:text]) label.text = text;
-    label.font = font;
-    label.textColor = textColor;
-    CGFloat left = MIN(bounds.width, shownIcon + (glyph && text.length ? gap : 0));
-    label.frame = CGRectMake(left, 0, bounds.width - left, bounds.height);
+    if (label.text != text && ![label.text isEqual:text]) label.text = text;
+    if (![label.font isEqual:font]) label.font = font;
+    if (![label.textColor isEqual:textColor]) label.textColor = textColor;
+    CGFloat left = MIN(bounds.width, column + (column && text.length ? gap : 0));
+    CGRect textFrame = CGRectMake(left, 0, bounds.width - left, bounds.height);
+    if (!CGRectEqualToRect(label.frame, textFrame)) label.frame = textFrame;
+}
+
+static void WTDrawCaption(UIView *overlay, NSString *text, UIFont *font, UIImage *glyph,
+                          UIColor *textColor, UIColor *iconColor, CGFloat iconSize, CGFloat gap) {
+    WTDrawCaptionInColumn(overlay, text, font, glyph, textColor, iconColor, iconSize, glyph ? iconSize : 0, gap);
 }
 
 static void WTLayoutSpace(UIView *key) {
@@ -891,7 +965,14 @@ static void WTRemoveLogoCaption(UIButton *button) {
     WTSetLogoHighlightHidden(button, WTHideToolbarBackground());
 }
 
-static void WTLayoutLogo(UIButton *button, NSString *slot) {
+static UIView *WTMainLayoutForLogo(UIButton *button) {
+    Class mainClass = NSClassFromString(@"WBMainInputView");
+    for (UIView *ancestor = button.superview; ancestor; ancestor = ancestor.superview)
+        if ([ancestor isKindOfClass:mainClass]) return ancestor;
+    return nil;
+}
+
+static void WTUpdateLogoCaption(UIButton *button, NSString *slot) {
     NSDictionary *style = WTCurrent[WTLogoKey];
     NSInteger mode = WTLogoMode();
     BOOL controlCenter = [slot isEqual:@"brandBack"];
@@ -900,19 +981,23 @@ static void WTLayoutLogo(UIButton *button, NSString *slot) {
     CGFloat offsetY = WTCaptionMetric(@"brand", @"offsetY", 0);
     BOOL shiftedIcon = mode == 0 && (offsetX != 0 || offsetY != 0);
     NSString *caption = textMode && WTValidCaption(style[@"text"]) ? style[@"text"] : nil;
-    UIView *host = button.superview;
-    while (host.superview && CGRectGetWidth(host.bounds) < CGRectGetWidth(button.bounds) * 2)
-        host = host.superview;
-    if (!WTOn() || !host || CGRectIsEmpty(button.bounds) || (!caption.length && !shiftedIcon)) {
+    if (!WTOn() || (!caption.length && !shiftedIcon)) {
         WTRemoveLogoCaption(button);
         return;
     }
 
-    UIImage *glyph = nil;
+    UIView *host = button.superview;
+    while (host.superview && CGRectGetWidth(host.bounds) < CGRectGetWidth(button.bounds) * 2) host = host.superview;
+    UIView *overlay = objc_getAssociatedObject(button, &WTLogoOverlayKey);
+    BOOL transitioning = !controlCenter && WTKeyboardViewFlag(WTMainLayoutForLogo(button), NSSelectorFromString(@"animatingBottomPanel"));
+    BOOL reuseGeometry = transitioning && overlay.superview == button && !CGRectIsEmpty(overlay.bounds);
+    if (!host || (CGRectIsEmpty(button.bounds) && !reuseGeometry)) return;
+
     BOOL arrow = controlCenter || button.selected;
+    UIImage *glyph = nil;
     if (mode == 2 || shiftedIcon) {
         if (arrow) {
-            glyph = [UIImage systemImageNamed:controlCenter ? @"chevron.up" : @"chevron.down"];
+            glyph = WTLogoArrowImage(controlCenter);
         } else {
             UIImage *original = objc_getAssociatedObject(button, &WTToolbarOriginalImagesKey)[@(UIControlStateNormal)] ?:
                 objc_getAssociatedObject(button, &WTNativeLogoImageKey) ?: [button imageForState:UIControlStateNormal];
@@ -921,45 +1006,71 @@ static void WTLayoutLogo(UIButton *button, NSString *slot) {
             glyph = custom ?: original;
         }
     }
+
     CGRect anchor = [host convertRect:button.bounds fromView:button];
-    CGFloat right = WTNextToolbarButtonX(host, host, button, anchor, CGRectGetMaxX(host.bounds) - 5);
-    CGFloat height = CGRectGetHeight(anchor);
+    CGFloat right = CGRectGetMaxX(host.bounds) - 5;
+    UIButton *peer = nil;
+    WTInspectLogoRow(host, host, button, anchor, &right, &peer);
+    CGFloat height = reuseGeometry ? CGRectGetHeight(overlay.bounds) : CGRectGetHeight(anchor);
+    WTToolbarShape arrowShape = WTLogoArrowShape(button, peer, height);
+    CGFloat regularIcon = MIN(height, WTCaptionMetric(@"brand", @"iconSize", 18));
+    CGFloat iconSize = arrow ? arrowShape.iconSize : regularIcon;
+    CGFloat column = (mode == 2 || shiftedIcon) ? MAX(regularIcon, height) : 0;
+    UILabel *oldLabel = (UILabel *)[overlay viewWithTag:2];
     CGFloat size = MIN(WTCaptionMetric(@"brand", @"textSize", 12), height / 1.2);
-    UIFont *font = [UIFont systemFontOfSize:size weight:UIFontWeightMedium];
-    CGFloat iconSize = MIN(height, WTCaptionMetric(@"brand", @"iconSize", 18));
+    UIFont *font = (reuseGeometry ? oldLabel.font : nil) ?: [UIFont systemFontOfSize:size weight:UIFontWeightMedium];
     CGFloat gap = WTCaptionMetric(@"brand", @"gap", 4);
-    CGFloat contentWidth = WTCaptionContentWidth(caption, font, glyph, iconSize, gap);
+    CGFloat contentWidth = WTCaptionContentWidth(caption, font, glyph, column, gap);
     BOOL backdrop = !arrow && textMode && [style[@"background"] boolValue] && !WTHideToolbarBackground();
     CGFloat backgroundWidth = backdrop ? WTCaptionMetric(@"logoText", @"backgroundWidth", 92) : 0;
-    CGFloat maxX = MAX(CGRectGetMaxX(anchor), right);
-    CGFloat minX = CGRectGetMinX(host.bounds);
-    CGFloat width = MIN(MAX(contentWidth + 8, backgroundWidth), maxX - minX);
-    CGFloat left = MIN(MAX(minX, CGRectGetMinX(anchor) + offsetX), maxX - width);
-    if (width < 12) {
-        WTRemoveLogoCaption(button);
-        return;
-    }
-
-    CGFloat inkHeight = MAX(glyph ? iconSize : 0, caption.length ? ceil(font.lineHeight) : 0);
-    CGFloat paddingY = MAX(0, (height - inkHeight) / 2);
-    CGFloat y = MIN(paddingY, MAX(-paddingY, offsetY));
-    UIView *overlay = WTCaptionOverlay(button, &WTLogoOverlayKey);
-    if (overlay.superview != button) {
-        objc_setAssociatedObject(button, &WTLogoClipKey, @(button.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [button addSubview:overlay];
+    if (!reuseGeometry) {
+        CGFloat maxX = MAX(CGRectGetMaxX(anchor), right);
+        CGFloat minX = CGRectGetMinX(host.bounds);
+        CGFloat width = MIN(MAX(contentWidth + 8, backgroundWidth), maxX - minX);
+        if (width < 12) return;
+        CGFloat left = MIN(MAX(minX, CGRectGetMinX(anchor) + offsetX), maxX - width);
+        CGFloat inkHeight = MAX(glyph ? regularIcon : 0, caption.length ? ceil(font.lineHeight) : 0);
+        CGFloat paddingY = MAX(0, (height - inkHeight) / 2);
+        CGFloat y = MIN(paddingY, MAX(-paddingY, offsetY));
+        overlay = WTCaptionOverlay(button, &WTLogoOverlayKey);
+        if (overlay.superview != button) {
+            objc_setAssociatedObject(button, &WTLogoClipKey, @(button.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [button addSubview:overlay];
+        }
+        CGRect frame = [button convertRect:CGRectMake(left + 4, CGRectGetMinY(anchor) + y, width - 8, height) fromView:host];
+        if (!CGRectEqualToRect(overlay.frame, frame)) overlay.frame = frame;
     }
     button.clipsToBounds = NO;
-    overlay.frame = [button convertRect:CGRectMake(left + 4, CGRectGetMinY(anchor) + y, width - 8, height) fromView:host];
     BOOL dark = WTDark(button);
     UIColor *textColor = WTElementColor(WTCurrent, dark, @"brand", @"textTint") ?: WTTintForView(button) ?: UIColor.labelColor;
-    UIColor *iconColor = WTElementColor(WTCurrent, dark, @"brand", @"tint") ?: (arrow ? textColor : nil);
-    WTDrawCaption(overlay, caption, font, glyph, textColor, iconColor, iconSize, gap);
-    CGFloat w = MIN(width, backgroundWidth);
+    UIColor *peerTint = peer.imageView.tintColor ?: peer.tintColor;
+    UIColor *iconColor = arrow ? (WTTintForView(button) ?: peerTint ?: UIColor.labelColor) :
+                                WTElementColor(WTCurrent, dark, @"brand", @"tint");
+    WTDrawCaptionInColumn(overlay, caption, font, glyph, textColor, iconColor, iconSize, column, gap);
+    CGFloat w = MIN(CGRectGetWidth(overlay.bounds) + 8, backgroundWidth);
     CGFloat h = MIN(height, WTCaptionMetric(@"logoText", @"backgroundHeight", 30));
     CGFloat radius = WTCaptionMetric(@"logoText", @"radius", 10);
     UIColor *fill = WTElementColor(WTCurrent, dark, @"logoText", @"fill") ?: UIColor.tertiarySystemFillColor;
     WTRoundedBackdrop(overlay, &WTToolbarDiskKey, backdrop ? fill : nil, CGRectMake(-4, (height - h) / 2, w, h), radius);
+    UIColor *disk = arrow && glyph && !WTHideToolbarBackground() ? WTLogoArrowFill(button, peer) : nil;
+    CGRect arrowFrame = CGRectMake((column - arrowShape.width) / 2, (height - arrowShape.height) / 2,
+                                   arrowShape.width, arrowShape.height);
+    WTRoundedBackdrop(overlay, &WTLogoArrowDiskKey, disk, arrowFrame, arrowShape.radius);
     WTSetLogoHighlightHidden(button, YES);
+}
+
+static void WTLayoutLogo(UIButton *button, NSString *slot) {
+    [UIView performWithoutAnimation:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        WTUpdateLogoCaption(button, slot);
+        [CATransaction commit];
+    }];
+}
+
+static void WTBottomPanelAnimating(UIView *view, SEL selector, BOOL animating) {
+    WTOriginalBottomPanelAnimating(view, selector, animating);
+    if (!animating) [WTObject(view, NSSelectorFromString(@"logoButton")) setNeedsLayout];
 }
 
 static BOOL WTLogoPointInside(UIButton *button, SEL selector, CGPoint point, UIEvent *event) {
@@ -1518,8 +1629,11 @@ void WTInstallKeyboardTheme(void) {
         NSSelectorFromString(@"logoButton"), (IMP)WTLogoFactory, '@', 2);
     WTOriginalToolbarAppearance = (void (*)(id, SEL))WTReplaceMethod(NSClassFromString(@"WBFunctionToolBar"),
         NSSelectorFromString(@"updateButtonsAppearance"), (IMP)WTToolbarAppearance, 'v', 2);
-    WTOriginalInputLayout = (void (*)(id, SEL))WTReplaceMethod(NSClassFromString(@"WBMainInputView"),
+    Class mainInput = NSClassFromString(@"WBMainInputView");
+    WTOriginalInputLayout = (void (*)(id, SEL))WTReplaceMethod(mainInput,
         @selector(layoutSubviews), (IMP)WTInputLayout, 'v', 2);
+    WTOriginalBottomPanelAnimating = (void (*)(UIView *, SEL, BOOL))WTReplaceMethod(mainInput,
+        NSSelectorFromString(@"setAnimatingBottomPanel:"), (IMP)WTBottomPanelAnimating, 'v', 3);
     WTInstallClickSound();
     static int reloadToken;
     NSString *notification = (__bridge NSString *)WTReloadNotification;
