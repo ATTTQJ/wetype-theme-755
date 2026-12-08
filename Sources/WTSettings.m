@@ -4,12 +4,149 @@
 #import <objc/runtime.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-@interface WTSettingsController : UITableViewController <UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate, UITextFieldDelegate>
+@interface WTSettingsNavigationController : UINavigationController <UINavigationControllerDelegate, UITextFieldDelegate>
+@property(nonatomic, strong) UITextField *previewField;
+@property(nonatomic, weak) UINavigationItem *previewItem;
+@property(nonatomic, strong) UIView *previousTitleView;
+@property(nonatomic) UIEdgeInsets restingInsets;
+@property(nonatomic, weak) UIViewController *previewPage;
+- (BOOL)showKeyboardPreview;
+- (void)hideKeyboardPreview;
+@end
+
+@implementation WTSettingsNavigationController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.delegate = self;
+    [self addPreviewButtonToPage:self.topViewController];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardFrameChanged:)
+        name:UIKeyboardWillChangeFrameNotification object:nil];
+}
+
+- (void)addPreviewButtonToPage:(UIViewController *)page {
+    UINavigationItem *item = page.navigationItem;
+    if (!item || item.leftBarButtonItem.target == self) return;
+    item.backButtonDisplayMode = UINavigationItemBackButtonDisplayModeMinimal;
+    item.leftItemsSupplementBackButton = YES;
+    UIBarButtonItem *button = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"keyboard"]
+        style:UIBarButtonItemStylePlain target:self action:@selector(toggleKeyboardPreview)];
+    button.accessibilityLabel = @"键盘预览";
+    button.accessibilityHint = @"在当前页面试用真实键盘";
+    item.leftBarButtonItem = button;
+}
+
+- (void)navigationController:(UINavigationController *)navigationController
+      willShowViewController:(UIViewController *)page animated:(BOOL)animated {
+    if (self.previewPage != page) [self hideKeyboardPreview];
+    [self addPreviewButtonToPage:page];
+}
+
+- (void)toggleKeyboardPreview {
+    if (self.previewItem) [self hideKeyboardPreview];
+    else [self showKeyboardPreview];
+}
+
+- (BOOL)showKeyboardPreview {
+    UIViewController *page = self.topViewController;
+    if (!page.viewIfLoaded.window || self.presentedViewController) return NO;
+    if (self.previewItem == page.navigationItem) return [self.previewField becomeFirstResponder];
+    [self hideKeyboardPreview];
+
+    if (!self.previewField) {
+        UITextField *field = [[UITextField alloc] initWithFrame:CGRectMake(0, 0, 200, 34)];
+        field.placeholder = @"试打键盘";
+        field.accessibilityLabel = @"键盘预览试打";
+        field.borderStyle = UITextBorderStyleRoundedRect;
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+        field.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+        field.adjustsFontForContentSizeCategory = YES;
+        [field setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                               forAxis:UILayoutConstraintAxisHorizontal];
+        field.delegate = self;
+        self.previewField = field;
+    }
+    UINavigationItem *item = page.navigationItem;
+    self.previewPage = page;
+    self.restingInsets = page.additionalSafeAreaInsets;
+    self.previousTitleView = item.titleView;
+    self.previewItem = item;
+    item.titleView = self.previewField;
+    item.leftBarButtonItem.image = [UIImage systemImageNamed:@"keyboard.chevron.compact.down"];
+    item.leftBarButtonItem.accessibilityLabel = @"收起键盘预览";
+    item.leftBarButtonItem.accessibilityHint = nil;
+    [self.navigationBar layoutIfNeeded];
+    if ([self.previewField becomeFirstResponder]) return YES;
+    [self hideKeyboardPreview];
+    return NO;
+}
+
+- (void)hideKeyboardPreview {
+    UINavigationItem *item = self.previewItem;
+    if (!item) return;
+    self.previewItem = nil;
+    self.previewPage.additionalSafeAreaInsets = self.restingInsets;
+    self.previewPage = nil;
+    [self.previewField resignFirstResponder];
+    item.titleView = self.previousTitleView;
+    self.previousTitleView = nil;
+    item.leftBarButtonItem.image = [UIImage systemImageNamed:@"keyboard"];
+    item.leftBarButtonItem.accessibilityLabel = @"键盘预览";
+    item.leftBarButtonItem.accessibilityHint = @"在当前页面试用真实键盘";
+}
+
+- (void)keyboardFrameChanged:(NSNotification *)notification {
+    UIViewController *page = self.previewPage;
+    UIWindow *window = page.viewIfLoaded.window;
+    if (!window) return;
+
+    NSDictionary *info = notification.userInfo;
+    CGRect screenFrame = [info[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGRect windowFrame = [window convertRect:screenFrame fromCoordinateSpace:window.screen.coordinateSpace];
+    CGRect keyboard = [page.view convertRect:windowFrame fromView:window];
+    CGRect bounds = page.view.bounds;
+    UIEdgeInsets insets = self.restingInsets;
+    if (CGRectIntersectsRect(bounds, keyboard) && CGRectGetMaxY(keyboard) >= CGRectGetMaxY(bounds) - 1) {
+        CGFloat currentExtra = page.additionalSafeAreaInsets.bottom - insets.bottom;
+        CGFloat restingBottom = MAX(0, page.view.safeAreaInsets.bottom - currentExtra);
+        insets.bottom += MAX(0, CGRectGetMaxY(bounds) - CGRectGetMinY(keyboard) - restingBottom);
+    }
+    if (UIEdgeInsetsEqualToEdgeInsets(insets, page.additionalSafeAreaInsets)) return;
+
+    NSTimeInterval duration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    NSUInteger curve = [info[UIKeyboardAnimationCurveUserInfoKey] unsignedIntegerValue];
+    [UIView animateWithDuration:duration delay:0
+        options:(UIViewAnimationOptions)(curve << 16) | UIViewAnimationOptionBeginFromCurrentState
+        animations:^{
+            page.additionalSafeAreaInsets = insets;
+            [page.view layoutIfNeeded];
+        } completion:nil];
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)field {
+    [self hideKeyboardPreview];
+    return YES;
+}
+
+- (void)textFieldDidEndEditing:(UITextField *)field {
+    if (self.previewItem) [self hideKeyboardPreview];
+}
+
+@end
+
+typedef NS_ENUM(NSInteger, WTSettingsSection) {
+    WTSettingsSectionShape,
+    WTSettingsSectionAppearance,
+    WTSettingsSectionReload,
+    WTSettingsSectionReset,
+    WTSettingsSectionCount,
+};
+
+@interface WTSettingsController : UITableViewController <UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate>
 @property(nonatomic, strong) NSMutableDictionary *values;
 @property(nonatomic, weak) UIButton *entryButton;
-@property(nonatomic, strong) UITextField *previewField;
 @property(nonatomic, weak) UIDocumentPickerViewController *audioPicker;
-@property(nonatomic, strong) UILabel *reloadStatus;
+@property(nonatomic, copy) NSString *reloadMessage;
 @property(nonatomic) int acknowledgementToken;
 @property(nonatomic, copy) NSString *waitingRevision;
 @property(nonatomic, strong) NSTimer *shapeSaveTimer;
@@ -22,6 +159,7 @@
     if (self) {
         _values = [WTReadSettings() mutableCopy];
         _acknowledgementToken = NOTIFY_TOKEN_INVALID;
+        _reloadMessage = @"点左上角的键盘按钮试打。";
     }
     return self;
 }
@@ -38,7 +176,12 @@
     if (_acknowledgementToken != NOTIFY_TOKEN_INVALID) notify_cancel(_acknowledgementToken);
 }
 
+- (WTSettingsNavigationController *)settingsNavigation {
+    return (WTSettingsNavigationController *)self.navigationController;
+}
+
 - (void)close {
+    [self.settingsNavigation hideKeyboardPreview];
     UIButton *entry = self.entryButton;
     [self dismissViewControllerAnimated:YES completion:^{ entry.hidden = NO; }];
 }
@@ -47,20 +190,20 @@
     self.entryButton.hidden = NO;
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 5; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return WTSettingsSectionCount; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@1, @2, @10, @4, @1][section] integerValue];
+    return [@[@2, @10, @5, @1][section] integerValue];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @[@"键盘预览", @"形状", @"外观", @"生效方式", @"恢复默认"][section];
+    return @[@"形状", @"外观", @"生效方式", @"恢复默认"][section];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 2 && !WTStoreAvailable()) return @"当前签名缺少可用的主题共享容器。";
-    if (section == 1) return @"间距调整键帽的可见边缘。";
-    if (section == 3) return @"重新唤起会关闭并打开试打键盘。要让主程序和键盘扩展都从头启动，请重启 iPhone。";
+    if (section == WTSettingsSectionAppearance && !WTStoreAvailable()) return @"当前签名缺少可用的主题共享容器。";
+    if (section == WTSettingsSectionShape) return @"间距调整键帽的可见边缘。";
+    if (section == WTSettingsSectionReload) return @"重新唤起会关闭并打开试打键盘。要让主程序和键盘扩展都从头启动，请重启 iPhone。";
     return nil;
 }
 
@@ -68,45 +211,6 @@
     if ([key isEqualToString:WTPalette]) return @[@"石墨", @"雾蓝", @"松绿", @"输入法默认", @"雾面蓝灰"];
     if ([key isEqualToString:WTFont]) return @[@"输入法默认", @"系统中等", @"系统圆体"];
     return @[@"原有图标", @"系统符号"];
-}
-
-- (UITableViewCell *)previewCell {
-    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-    cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    if (!self.previewField) {
-        self.previewField = [UITextField new];
-        self.previewField.placeholder = @"点此试用真实键盘";
-        self.previewField.borderStyle = UITextBorderStyleRoundedRect;
-        self.previewField.returnKeyType = UIReturnKeyDefault;
-        self.previewField.delegate = self;
-        self.previewField.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
-        self.previewField.adjustsFontForContentSizeCategory = YES;
-        self.reloadStatus = [UILabel new];
-        self.reloadStatus.numberOfLines = 0;
-        self.reloadStatus.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-        self.reloadStatus.adjustsFontForContentSizeCategory = YES;
-        self.reloadStatus.textColor = UIColor.secondaryLabelColor;
-        self.reloadStatus.text = @"使用地球键选中微信输入法，可在试打时调整外观。";
-    }
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[self.previewField, self.reloadStatus]];
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 8;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [cell.contentView addSubview:stack];
-    UILayoutGuide *margins = cell.contentView.layoutMarginsGuide;
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
-        [stack.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
-        [stack.topAnchor constraintEqualToAnchor:margins.topAnchor],
-        [stack.bottomAnchor constraintEqualToAnchor:margins.bottomAnchor],
-        [self.previewField.heightAnchor constraintGreaterThanOrEqualToConstant:44]
-    ]];
-    return cell;
-}
-
-- (BOOL)textFieldShouldReturn:(UITextField *)field {
-    [field resignFirstResponder];
-    return YES;
 }
 
 - (UISwitch *)switchForKey:(NSString *)key title:(NSString *)title {
@@ -120,11 +224,10 @@
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
-    if (path.section == 0) return [self previewCell];
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
     cell.textLabel.adjustsFontForContentSizeCategory = YES;
     cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
-    if (path.section == 2) {
+    if (path.section == WTSettingsSectionAppearance) {
         cell.textLabel.text = @[@"启用主题", @"配色预设", @"自定义配色", @"字体", @"图标预设", @"自定义图标", @"按键音", @"回车键", @"分项外观", @"键帽字号"][path.row];
         if (path.row == 0) {
             cell.accessoryView = [self switchForKey:WTEnabled title:cell.textLabel.text];
@@ -138,7 +241,7 @@
             if (path.row == 6) cell.detailTextLabel.text = self.values[WTAudioAsset][@"name"] ?: @"输入法原声";
 
         }
-    } else if (path.section == 1) {
+    } else if (path.section == WTSettingsSectionShape) {
         NSString *key = path.row == 0 ? WTRadius : WTGap;
         NSString *title = path.row == 0 ? @"键帽圆角" : @"键帽间距";
         UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 116, 44)];
@@ -187,7 +290,15 @@
             [stack.bottomAnchor constraintEqualToAnchor:margins.bottomAnchor]
         ]];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    } else if (path.section == 3) {
+    } else if (path.section == WTSettingsSectionReload) {
+        if (path.row == 4) {
+            cell.textLabel.text = self.reloadMessage;
+            cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+            cell.textLabel.textColor = UIColor.secondaryLabelColor;
+            cell.textLabel.numberOfLines = 0;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            return cell;
+        }
         cell.textLabel.text = @[@"保存后自动重载", @"立即重载键盘", @"重新唤起键盘", @"诊断日志"][path.row];
         if (path.row == 0) {
             cell.accessoryView = [self switchForKey:WTAutoReload title:cell.textLabel.text];
@@ -212,8 +323,14 @@
 }
 
 - (void)reloadControls {
-    NSIndexSet *sections = [NSIndexSet indexSetWithIndexesInRange:NSMakeRange(1, 4)];
-    [self.tableView reloadSections:sections withRowAnimation:UITableViewRowAnimationNone];
+    [self.tableView reloadData];
+}
+
+- (void)updateReloadMessage:(NSString *)message {
+    self.reloadMessage = message;
+    NSIndexPath *path = [NSIndexPath indexPathForRow:4 inSection:WTSettingsSectionReload];
+    if ([self.tableView cellForRowAtIndexPath:path])
+        [self.tableView reloadRowsAtIndexPaths:@[path] withRowAnimation:UITableViewRowAnimationNone];
 }
 
 - (void)stopWaiting {
@@ -232,8 +349,8 @@
         dispatch_get_main_queue(), ^(__unused int deliveredToken) {
             WTSettingsController *owner = weakSelf;
             if (![owner.waitingRevision isEqual:revision]) return;
-            owner.reloadStatus.text = [owner.values[WTEnabled] boolValue] ?
-                @"微信键盘已读取本次设置并刷新键帽。" : @"微信键盘已读取设置，主题已关闭。";
+            [owner updateReloadMessage:[owner.values[WTEnabled] boolValue] ?
+                @"微信键盘已读取本次设置并刷新键帽。" : @"微信键盘已读取设置，主题已关闭。"];
             WTLog(@"keyboard acknowledgement revision=%@", revision);
             [owner stopWaiting];
         });
@@ -253,7 +370,7 @@
         WTLog(@"settings save failed %@:%ld", error.domain, (long)error.code);
         [self stopWaiting];
         self.values = [WTReadSettings() mutableCopy];
-        self.reloadStatus.text = error.localizedDescription;
+        [self updateReloadMessage:error.localizedDescription];
         [self reloadControls];
         return NO;
     }
@@ -261,10 +378,10 @@
     WTLog(@"saved revision=%@ live=%d enabled=%@ radius=%@ gap=%@",
           revision, request, snapshot[WTEnabled], snapshot[WTRadius], snapshot[WTGap]);
     if (!request) {
-        self.reloadStatus.text = @"已保存，可点「立即重载键盘」应用。";
+        [self updateReloadMessage:@"已保存，可点「立即重载键盘」应用。"];
         return YES;
     }
-    self.reloadStatus.text = @"已保存，等待微信键盘刷新。";
+    [self updateReloadMessage:@"已保存，等待微信键盘刷新。"];
     WTLog(@"reload sent status=%u revision=%@", WTRequestReload(), revision);
     __weak WTSettingsController *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
@@ -274,7 +391,7 @@
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         if ([weakSelf.waitingRevision isEqual:revision]) {
             WTLog(@"no acknowledgement yet revision=%@", revision);
-            weakSelf.reloadStatus.text = @"尚无键盘回执。点上方试打框并切到微信输入法；若仍无回执，请在「诊断日志」中导出记录。";
+            [weakSelf updateReloadMessage:@"尚无键盘回执。点左上角预览并切到微信输入法；若仍无回执，请导出诊断日志。"];
         }
     });
     return YES;
@@ -406,40 +523,35 @@
     [self.shapeSaveTimer invalidate];
     self.shapeSaveTimer = nil;
     if (WTStoreAvailable() && ![self persist:self.values requestReload:YES]) return;
-    [self.view endEditing:YES];
+    [self.settingsNavigation hideKeyboardPreview];
     WTLog(@"reopen requested in preview");
-    [self.tableView scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]
-                          atScrollPosition:UITableViewScrollPositionTop animated:NO];
-    [self.tableView layoutIfNeeded];
     __weak WTSettingsController *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 450 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         WTSettingsController *controller = weakSelf;
         if (!controller.viewIfLoaded.window || controller.navigationController.topViewController != controller)
             return;
-        BOOL focused = [controller.previewField becomeFirstResponder];
+        BOOL focused = [controller.settingsNavigation showKeyboardPreview];
         WTLog(@"reopen preview focused=%d", focused);
     });
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
     [tableView deselectRowAtIndexPath:path animated:YES];
-    if (path.section == 3 && path.row == 3) {
-        [self.view endEditing:YES];
+    if (path.section == WTSettingsSectionReload && path.row == 3) {
+        [self.settingsNavigation hideKeyboardPreview];
         [self.navigationController pushViewController:WTDiagnosticsController() animated:YES];
         return;
     }
-    if (path.section == 3 && path.row == 2) {
+    if (path.section == WTSettingsSectionReload && path.row == 2) {
         [self reopenKeyboard];
         return;
     }
     if (!WTStoreAvailable()) return;
-    if (path.section == 4) {
+    if (path.section == WTSettingsSectionReset) {
         if (![self save:WTDefaults()]) [self showError:@"恢复失败" error:nil];
-    } else if (path.section == 3 && path.row == 1) {
+    } else if (path.section == WTSettingsSectionReload && path.row == 1) {
         [self persist:self.values requestReload:YES];
-        [tableView scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]
-                         atScrollPosition:UITableViewScrollPositionTop animated:YES];
-    } else if (path.section == 2) {
+    } else if (path.section == WTSettingsSectionAppearance) {
         if (path.row == 8) {
             __weak WTSettingsController *weakSelf = self;
             [self.navigationController pushViewController:WTElementSettingsController(self.values,
@@ -502,8 +614,8 @@ static void WTAddEntry(UIWindow *window) {
             host.isBeingDismissed || [host isKindOfClass:UIAlertController.class]) return;
         WTSettingsController *settings = [WTSettingsController new];
         settings.entryButton = objc_getAssociatedObject(strongWindow, &WTEntryKey);
-        UINavigationController *navigation = [[UINavigationController alloc]
-                                                initWithRootViewController:settings];
+        WTSettingsNavigationController *navigation = [[WTSettingsNavigationController alloc]
+                                                       initWithRootViewController:settings];
         navigation.presentationController.delegate = settings;
         [host presentViewController:navigation animated:YES completion:^{
             settings.entryButton.hidden = YES;
