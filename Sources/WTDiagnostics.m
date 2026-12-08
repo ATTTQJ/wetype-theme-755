@@ -45,8 +45,7 @@ void WTLog(NSString *format, ...) {
     dispatch_async(WTLogQueue, ^{
         static NSISO8601DateFormatter *dateFormatter;
         if (!dateFormatter) dateFormatter = [NSISO8601DateFormatter new];
-        NSString *line = [NSString stringWithFormat:@"%@ %@ pid=%d %@
-",
+        NSString *line = [NSString stringWithFormat:@"%@ %@ pid=%d %@\n",
                           [dateFormatter stringFromDate:time], WTVersion, getpid(), event];
         NSData *entry = [line dataUsingEncoding:NSUTF8StringEncoding];
         NSURL *url = WTLogURL(WTLogKeyboard);
@@ -61,8 +60,7 @@ void WTLog(NSString *format, ...) {
             } else if (previous.length && entry.length < WTLogLimit) {
                 const uint8_t *bytes = previous.bytes;
                 NSUInteger start = previous.length - (WTLogLimit - entry.length);
-                while (start < previous.length && bytes[start++] != '
-') {}
+                while (start < previous.length && bytes[start++] != '\n') {}
                 [records appendData:[previous subdataWithRange:NSMakeRange(start, previous.length - start)]];
             }
             [records appendData:entry];
@@ -94,14 +92,7 @@ void WTReadDiagnosticReport(void (^completion)(NSString *report)) {
         NSString *status = nil;
         NSDictionary *settings = WTReadSettingsWithStatus(&status);
         NSString *report = [NSString stringWithFormat:
-            @"WeTypeTheme %@ · iOS %@
-设置读取 %@ · revision %@ · 启用 %@ · 圆角 %@ · 间距 %@
-
-主程序 wxkb
-%@
-
-键盘扩展 wxkb_plugin
-%@",
+            @"WeTypeTheme %@ · iOS %@\n设置读取 %@ · revision %@ · 启用 %@ · 圆角 %@ · 间距 %@\n\n主程序 wxkb\n%@\n\n键盘扩展 wxkb_plugin\n%@",
             WTVersion, systemVersion, status, settings[WTRevision] ?: @"无",
             settings[WTEnabled], settings[WTRadius], settings[WTGap], WTLogContents(NO), WTLogContents(YES)];
         dispatch_async(dispatch_get_main_queue(), ^{ completion(report); });
