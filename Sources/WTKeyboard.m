@@ -44,6 +44,9 @@ static char WTToolbarDiskKey;
 static char WTToolbarDiskBaseKey;
 static char WTCandidateBarKey;
 static char WTCandidateBarBaseKey;
+static char WTCandidateVisibilityKey;
+static char WTCandidateFrameKey;
+static char WTLabelSizeFrameKey;
 static char WTCandidateFocusKey;
 static id (*WTOriginalCandidateFont)(id, SEL);
 static id (*WTOriginalIcon)(id, SEL);
@@ -158,7 +161,13 @@ static UIColor *WTSubTextTint(id key, SEL selector) {
     return WTKeySpecificTint(key) ?: WTOriginalSubTint(key, selector);
 }
 
-static void WTStyleLabel(id label) {
+static NSString *WTNativeReturnState(id key) {
+    SEL title = NSSelectorFromString(@"mainTextForCurrentState");
+    return WTReturnKeyClass && [key isKindOfClass:WTReturnKeyClass] && WTOriginalReturnText ?
+        WTReturnStateForTitle(WTOriginalReturnText(key, title)) : nil;
+}
+
+static void WTStyleLabel(id label, NSDictionary *fontPrefs, NSNumber *pointSize, UIColor *tint) {
     SEL setText = @selector(setAttributedText:);
     if (![label respondsToSelector:setText]) return;
     NSAttributedString *displayed = WTObject(label, @selector(attributedText));
@@ -166,20 +175,28 @@ static void WTStyleLabel(id label) {
 
     NSAttributedString *previous = objc_getAssociatedObject(label, &WTLabelStyledTextKey);
     BOOL previouslyStyled = [previous isEqualToAttributedString:displayed];
-    BOOL enabled = WTOn() && ([WTCurrent[WTFont] integerValue] != 0 || [WTCurrent[WTFontAsset] count] > 0);
-    NSArray *fontSettings = enabled ? @[WTCurrent[WTFont] ?: @0, WTCurrent[WTFontAsset] ?: @{}] : nil;
-    if (previouslyStyled && [fontSettings isEqual:objc_getAssociatedObject(label, &WTLabelFontSettingsKey)])
-        return;
+    BOOL fontActive = WTOn() && ([fontPrefs[WTFont] integerValue] != 0 || [fontPrefs[WTFontAsset] count] > 0);
+    BOOL enabled = fontActive || pointSize || tint;
+    NSArray *options = enabled ? @[fontPrefs[WTFont] ?: @0, fontPrefs[WTFontAsset] ?: @{},
+                                   pointSize ?: @0, tint ?: NSNull.null] : nil;
+    if (previouslyStyled && [options isEqual:objc_getAssociatedObject(label, &WTLabelFontSettingsKey)]) return;
+    if (!enabled && !previouslyStyled) return;
     NSAttributedString *original = previouslyStyled ? objc_getAssociatedObject(label, &WTLabelOriginalTextKey) : displayed;
     original = original ?: displayed;
     NSMutableAttributedString *styled = enabled ? [original mutableCopy] : nil;
     NSRange all = NSMakeRange(0, original.length);
-    if (styled) [original enumerateAttribute:NSFontAttributeName inRange:all options:0
-                    usingBlock:^(id value, NSRange range, __unused BOOL *stop) {
-        if (![value isKindOfClass:UIFont.class]) return;
-        UIFont *font = WTThemeFont(WTCurrent, value);
-        if (font && ![font isEqual:value]) [styled addAttribute:NSFontAttributeName value:font range:range];
-    }];
+    if (fontActive || pointSize) {
+        UIFont *labelFont = WTObject(label, @selector(font));
+        [original enumerateAttribute:NSFontAttributeName inRange:all options:0
+                         usingBlock:^(id value, NSRange range, __unused BOOL *stop) {
+            UIFont *base = [value isKindOfClass:UIFont.class] ? value : labelFont;
+            if (![base isKindOfClass:UIFont.class]) return;
+            UIFont *font = fontActive ? WTThemeFont(fontPrefs, base) : base;
+            if (pointSize) font = [font fontWithSize:pointSize.doubleValue];
+            if (font && ![font isEqual:value]) [styled addAttribute:NSFontAttributeName value:font range:range];
+        }];
+    }
+    if (tint) [styled addAttribute:NSForegroundColorAttributeName value:tint range:all];
     NSAttributedString *result = styled ?: original;
     if (![result isEqualToAttributedString:displayed])
         ((void (*)(id, SEL, NSAttributedString *))objc_msgSend)(label, setText, result);
@@ -187,15 +204,70 @@ static void WTStyleLabel(id label) {
     BOOL changed = styled && ![styled isEqualToAttributedString:original];
     objc_setAssociatedObject(label, &WTLabelOriginalTextKey, changed ? original : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
     objc_setAssociatedObject(label, &WTLabelStyledTextKey, changed ? result : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    objc_setAssociatedObject(label, &WTLabelFontSettingsKey, changed ? fontSettings : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(label, &WTLabelFontSettingsKey, changed ? options : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static void WTStyleKeyLabels(id key) {
-    BOOL enabled = WTOn() && ([WTCurrent[WTFont] integerValue] != 0 || [WTCurrent[WTFontAsset] count] > 0);
-    if (!enabled && !objc_getAssociatedObject(key, &WTKeyFontActiveKey)) return;
-    WTStyleLabel(WTObject(key, NSSelectorFromString(@"label")));
-    WTStyleLabel(WTObject(key, NSSelectorFromString(@"subLabel")));
-    objc_setAssociatedObject(key, &WTKeyFontActiveKey, enabled ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+static void WTSizeLabel(UIView *label, UIView *key, NSNumber *pointSize, BOOL hint) {
+    if (![label isKindOfClass:UIView.class] || !label.superview) return;
+    NSArray<NSValue *> *frames = objc_getAssociatedObject(label, &WTLabelSizeFrameKey);
+    CGRect current = label.frame;
+    CGRect native = frames && CGRectEqualToRect(current, frames[1].CGRectValue) ? frames[0].CGRectValue : current;
+    if (!pointSize) {
+        if (frames) label.frame = native;
+        objc_setAssociatedObject(label, &WTLabelSizeFrameKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    NSAttributedString *text = WTObject(label, @selector(attributedText));
+    if (![text isKindOfClass:NSAttributedString.class] || !text.length) return;
+    CGSize fit = text.size;
+    CGFloat maximum = MAX(0, CGRectGetWidth(key.bounds) - 4);
+    CGFloat width = MIN(maximum, MAX(CGRectGetWidth(native), ceil(fit.width) + 2));
+    CGFloat height = MIN(CGRectGetHeight(key.bounds), MAX(CGRectGetHeight(native), ceil(fit.height) + 2));
+    CGPoint center = CGPointMake(CGRectGetMidX(native), CGRectGetMidY(native));
+    if (!hint && !CGRectGetWidth(native)) center = [key convertPoint:CGPointMake(
+        CGRectGetMidX(key.bounds), CGRectGetMidY(key.bounds)) toView:label.superview];
+    CGRect drawn = CGRectMake(center.x - width / 2, center.y - height / 2, width, height);
+    label.frame = drawn;
+    objc_setAssociatedObject(label, &WTLabelSizeFrameKey,
+                             @[[NSValue valueWithCGRect:native], [NSValue valueWithCGRect:drawn]],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void WTStyleKeyLabels(UIView *key) {
+    BOOL enabled = WTOn();
+    BOOL wasStyled = objc_getAssociatedObject(key, &WTKeyFontActiveKey) != nil;
+    if (!enabled && !wasStyled) return;
+
+    NSString *state = enabled ? WTNativeReturnState(key) : nil;
+    NSDictionary *fontPrefs = WTCurrent;
+    if (state.length) {
+        NSInteger font = [WTReturnPreferences(WTCurrent, state)[@"font"] integerValue];
+        if (font >= 1 && font <= 3) fontPrefs = @{WTFont:@(font - 1)};
+    }
+    NSNumber *mainSize = nil;
+    NSNumber *hintSize = nil;
+    if (enabled) {
+        NSString *slot = WTFunctionSlot(key);
+        if (state.length) {
+            mainSize = WTElementMetric(WTCurrent, [@"return." stringByAppendingString:state], @"textSize");
+        } else if (!slot || [slot isEqual:@"comma"]) {
+            NSString *name = WTKeyName(key);
+            BOOL letter = name.length == 1 && [name characterAtIndex:0] >= 'A' && [name characterAtIndex:0] <= 'Z';
+            mainSize = WTElementMetric(WTCurrent, letter ? @"glyph.letter" : @"glyph.symbol", @"textSize");
+        }
+        hintSize = WTElementMetric(WTCurrent, @"glyph.hint", @"textSize");
+    }
+    BOOL style = enabled && (mainSize || hintSize || [fontPrefs[WTFont] integerValue] ||
+                             [fontPrefs[WTFontAsset] count] || [WTCurrent[WTFont] integerValue] ||
+                             [WTCurrent[WTFontAsset] count]);
+    if (!style && !wasStyled) return;
+    UIView *main = WTObject(key, NSSelectorFromString(@"label"));
+    UIView *hint = WTObject(key, NSSelectorFromString(@"subLabel"));
+    WTStyleLabel(main, fontPrefs, mainSize, nil);
+    WTStyleLabel(hint, WTCurrent, hintSize, nil);
+    WTSizeLabel(main, key, mainSize, NO);
+    WTSizeLabel(hint, key, hintSize, YES);
+    objc_setAssociatedObject(key, &WTKeyFontActiveKey, style ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static void WTSetTitle(id key, SEL selector, NSString *title) {
@@ -263,46 +335,45 @@ static UIImage *WTKeyIcon(id key, SEL selector) {
     }
     UIImage *custom = WTThemeImage(WTCurrent, slot);
     if (!custom && [slot isEqualToString:@"deletePressed"]) custom = WTThemeImage(WTCurrent, @"delete");
-    UIImage *rendered = WTFitIcon(custom, original.size, 0.82, 18);
+    NSNumber *size = slot ? WTElementMetric(WTCurrent, slot, @"iconSize") : nil;
+    CGFloat limit = size ? MIN(size.doubleValue, MIN(CGRectGetWidth([key bounds]), CGRectGetHeight([key bounds])) - 2) : 18;
+    BOOL explicitSize = limit >= 4 && size != nil;
+    CGSize canvas = explicitSize ? CGSizeMake(limit, limit) : original.size;
+    UIImage *rendered = WTFitIcon(custom, canvas, explicitSize ? 1 : 0.82, limit);
     if (!rendered && symbol.length && [WTCurrent[WTIcons] boolValue]) {
         UIColor *tint = WTTintForView(key);
         if (!tint && WTOriginalTint)
             tint = WTOriginalTint(key, NSSelectorFromString(@"tintColorForCurrentState"));
-        CGSize cap = CGSizeMake(MIN(original.size.width, 18), MIN(original.size.height, 18));
+        CGSize cap = CGSizeMake(MIN(canvas.width, limit), MIN(canvas.height, limit));
         rendered = WTSymbol(symbol, cap, tint ?: UIColor.labelColor);
     }
-    UIImage *result = rendered ?: original;
+    UIImage *result = rendered ?: (explicitSize ?
+        [WTFitIcon(original, canvas, 1, limit) imageWithRenderingMode:original.renderingMode] : original) ?: original;
     UIColor *specific = WTKeySpecificTint(key);
     return specific ? [result imageWithTintColor:specific renderingMode:UIImageRenderingModeAlwaysOriginal] : result;
 }
 
-static BOOL WTIsNewlineTitle(NSString *title) {
-    return [title isEqual:@"换行"] || [title isEqual:@"換行"] ||
-           [title isEqual:@"Return"] || [title isEqual:@"return"] ||
-           [title isEqual:@"完成"] || [title isEqual:@"Done"] || [title isEqual:@"done"];
-}
-
 static NSString *WTCustomReturnText(id key, SEL selector) {
     NSString *original = WTOriginalReturnText(key, selector);
-    if (!WTOn() || [WTCurrent[WTReturnMode] integerValue] != WTReturnCustomText ||
-        !WTIsNewlineTitle(original)) return original;
-    NSString *custom = WTCurrent[WTReturnText];
-    return custom.length ? custom : original;
+    if (!WTOn()) return original;
+    NSDictionary *prefs = WTReturnPreferences(WTCurrent, WTReturnStateForTitle(original));
+    NSString *text = prefs[@"text"];
+    return [prefs[@"mode"] integerValue] == WTReturnCustomText && WTValidCaption(text) ? text : original;
 }
 
 static void WTUpdateReturnIcon(UIView *key) {
     UIImageView *overlay = objc_getAssociatedObject(key, &WTReturnImageKey);
-    BOOL imageMode = WTOn() && [WTCurrent[WTReturnMode] integerValue] == WTReturnCustomImage;
-    UIImage *custom = imageMode ? WTThemeImage(WTCurrent, @"return") : nil;
+    NSString *state = WTOn() ? WTNativeReturnState(key) : nil;
+    BOOL imageMode = [WTReturnPreferences(WTCurrent, state)[@"mode"] integerValue] == WTReturnCustomImage;
+    UIImage *custom = imageMode ? WTThemeImage(WTCurrent, WTReturnIconSlot(WTCurrent, state)) : nil;
     if (!overlay && !custom) return;
     UIView *label = WTObject(key, NSSelectorFromString(@"label"));
     if (![label isKindOfClass:UIView.class]) return;
 
-    NSString *title = WTObject(key, NSSelectorFromString(@"mainTextForCurrentState"));
-    BOOL newline = WTIsNewlineTitle(title);
+    NSNumber *size = state.length ? WTElementMetric(WTCurrent, [@"return." stringByAppendingString:state], @"iconSize") : nil;
     CGFloat width = CGRectGetWidth(key.bounds) - 10;
-    CGFloat height = MIN(22, CGRectGetHeight(key.bounds) * 0.55);
-    if (!custom || !newline || width < 10 || height < 8) {
+    CGFloat height = MIN(size ? size.doubleValue : 22, CGRectGetHeight(key.bounds) - 4);
+    if (!custom || width < 10 || height < 8) {
         if (overlay) {
             NSNumber *wasHidden = objc_getAssociatedObject(key, &WTNativeReturnHiddenKey);
             if (wasHidden) label.hidden = wasHidden.boolValue;
@@ -332,8 +403,7 @@ static void WTUpdateReturnIcon(UIView *key) {
 
 static void WTReturnStyleChanged(UIView *key, SEL selector) {
     WTOriginalReturnStyle(key, selector);
-    if (objc_getAssociatedObject(key, &WTReturnImageKey) ||
-        (WTOn() && [WTCurrent[WTReturnMode] integerValue] == WTReturnCustomImage))
+    if (objc_getAssociatedObject(key, &WTReturnImageKey) || WTOn())
         [key setNeedsLayout];
 }
 
@@ -393,26 +463,100 @@ static BOOL WTToolbarState(NSString *slot, UIControlState state) {
     return slot && (state == UIControlStateNormal || state == UIControlStateHighlighted);
 }
 
+static UIImage *WTLogoGraphic(UIButton *control, UIImage *base, UIImage *custom, UIColor *tint,
+                              NSNumber *iconSize) {
+    NSDictionary *options = WTCurrent[WTLogoKey];
+    NSInteger mode = [options[@"mode"] integerValue];
+    NSString *caption = WTValidCaption(options[@"text"]) ? options[@"text"] : nil;
+    if (mode != 3 && (!caption.length || (mode != 1 && mode != 2))) mode = 0;
+    if ([WTCurrent[WTIconAssets][@"brand"][@"hidden"] boolValue] && !options[@"mode"]) mode = 3;
+    if (!mode && !tint && !iconSize) return nil;
+
+    BOOL text = mode == 1 || mode == 2;
+    BOOL useIcon = mode == 0 || mode == 2;
+    CGFloat width = CGRectGetWidth(control.bounds);
+    CGFloat height = CGRectGetHeight(control.bounds);
+    CGSize canvas = CGSizeMake(width >= 12 ? MIN(width, 48) : 34, height >= 12 ? MIN(height, 48) : 34);
+    if (!text) canvas = base.size.width > 0 && base.size.height > 0 ?
+        CGSizeMake(MAX(base.size.width, iconSize.doubleValue), MAX(base.size.height, iconSize.doubleValue)) : canvas;
+    UIImage *glyph = custom ?: base;
+    if ([WTCurrent[WTIconAssets][@"brand"][@"hidden"] boolValue] && mode != 3) glyph = base;
+    NSNumber *textSize = WTElementMetric(WTCurrent, @"brand", @"textSize");
+    UIColor *ink = WTTintForView(control) ?: control.tintColor ?: UIColor.labelColor;
+    static NSCache *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 24; });
+    NSArray *cacheKey = @[base, custom ?: NSNull.null, tint ?: NSNull.null, ink, @(mode), caption ?: @"",
+                          iconSize ?: @0, textSize ?: @0, @(canvas.width), @(canvas.height)];
+    UIImage *cached = [cache objectForKey:cacheKey];
+    if (cached) return cached;
+
+    if (tint) glyph = [glyph imageWithTintColor:tint renderingMode:UIImageRenderingModeAlwaysOriginal];
+    CGFloat labelLimit = canvas.height - (text && useIcon ? 10 : 0);
+    CGFloat labelSize = MIN(textSize ? textSize.doubleValue : 12, labelLimit / 1.25);
+    UIFont *font = [UIFont systemFontOfSize:labelSize weight:UIFontWeightMedium];
+    NSMutableParagraphStyle *paragraph = [NSMutableParagraphStyle new];
+    paragraph.alignment = NSTextAlignmentCenter;
+    paragraph.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSDictionary *attrs = @{NSFontAttributeName:font, NSForegroundColorAttributeName:ink,
+                            NSParagraphStyleAttributeName:paragraph};
+    CGFloat labelHeight = text ? MIN(ceil(font.lineHeight), labelLimit) : 0;
+    CGFloat available = canvas.height - labelHeight - (text && useIcon ? 2 : 0);
+    CGFloat heightLimit = iconSize ? iconSize.doubleValue : (custom ? 18 : MAX(base.size.width, base.size.height));
+    CGFloat iconBound = MIN(MIN(canvas.width, available), heightLimit);
+    CGFloat imageHeight = 0;
+    CGFloat imageWidth = 0;
+    if (useIcon && iconBound > 0 && glyph.size.width > 0 && glyph.size.height > 0) {
+        CGFloat scale = iconBound / MAX(glyph.size.width, glyph.size.height);
+        imageWidth = glyph.size.width * scale;
+        imageHeight = glyph.size.height * scale;
+    }
+    CGFloat gap = text && imageHeight > 0 ? 2 : 0;
+    CGFloat top = MAX(0, (canvas.height - imageHeight - gap - labelHeight) / 2);
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:canvas];
+    UIImage *rendered = [renderer imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
+        if (imageHeight > 0) [glyph drawInRect:CGRectMake((canvas.width - imageWidth) / 2, top, imageWidth, imageHeight)];
+        if (text) [caption drawWithRect:CGRectMake(0, top + imageHeight + gap, canvas.width, labelHeight)
+                                options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine
+                             attributes:attrs context:nil];
+    }];
+    if (rendered) [cache setObject:rendered forKey:cacheKey];
+    return rendered;
+}
+
 static UIImage *WTToolbarReplacement(UIButton *control, NSString *slot, UIImage *base) {
     if (!WTOn() || !base) return nil;
+    NSNumber *size = WTElementMetric(WTCurrent, slot, @"iconSize");
     UIImage *custom = WTThemeImage(WTCurrent, slot);
+    if ([slot isEqual:@"brand"]) {
+        UIImage *logo = WTLogoGraphic(control, base, custom, WTElementColor(WTCurrent, WTDark(control), slot, @"tint"), size);
+        if (logo) return logo;
+    }
     NSString *symbol = nil;
     UIColor *tint = nil;
     if (!custom && [WTCurrent[WTIcons] boolValue]) {
         symbol = [slot isEqual:@"clipboard"] ? @"list.clipboard" : [slot isEqual:@"voice"] ? @"mic" : nil;
         if (symbol) tint = WTTintForView(control) ?: control.tintColor ?: UIColor.labelColor;
     }
-    if (!custom && !symbol) return nil;
+    if (!custom && !symbol && !size) return nil;
 
     static NSCache *cache;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 24; });
-    NSArray *dimensions = @[@(base.size.width), @(base.size.height)];
-    NSArray *key = custom ? @[custom, dimensions] : @[symbol, tint, dimensions];
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 32; });
+    CGFloat limit = size ? MIN(size.doubleValue, CGRectGetWidth(control.bounds) > 4 ?
+                                            CGRectGetWidth(control.bounds) : 36) : 18;
+    CGSize canvas = size ? CGSizeMake(limit, limit) : base.size;
+    NSArray *dimensions = @[@(canvas.width), @(canvas.height), size ?: @0];
+    NSArray *key = symbol ? @[symbol, tint, dimensions] : @[custom ?: base, dimensions];
     UIImage *image = [cache objectForKey:key];
     if (!image) {
-        CGSize cap = CGSizeMake(MIN(base.size.width, 18), MIN(base.size.height, 18));
-        image = custom ? WTFitIcon(custom, base.size, 0.81, 18) : WTSymbol(symbol, cap, tint);
+        if (symbol) {
+            CGSize cap = CGSizeMake(MIN(canvas.width, limit), MIN(canvas.height, limit));
+            image = WTSymbol(symbol, cap, tint);
+        } else {
+            image = WTFitIcon(custom ?: base, canvas, size ? 1 : 0.81, limit);
+            if (!custom) image = [image imageWithRenderingMode:base.renderingMode];
+        }
         if (image) [cache setObject:image forKey:key];
     }
     return image;
@@ -592,16 +736,9 @@ static BOOL WTCandidateIsFocused(UIView *cell) {
 
 static void WTCandidateText(UIView *cell, SEL selector) {
     WTOriginalCandidateText(cell, selector);
-    if (!WTOn() || !WTCandidateIsFocused(cell)) return;
-    UIColor *color = WTElementColor(WTCurrent, WTDark(cell), @"candidateFocus", @"tint");
-    if (!color) return;
-    id label = WTObject(cell, NSSelectorFromString(@"textLabel"));
-    NSAttributedString *title = WTObject(label, @selector(attributedText));
-    if (![title isKindOfClass:NSAttributedString.class] || !title.length ||
-        ![label respondsToSelector:@selector(setAttributedText:)]) return;
-    NSMutableAttributedString *updated = [title mutableCopy];
-    [updated addAttribute:NSForegroundColorAttributeName value:color range:NSMakeRange(0, updated.length)];
-    ((void (*)(id, SEL, NSAttributedString *))objc_msgSend)(label, @selector(setAttributedText:), updated);
+    UIColor *tint = WTOn() && WTCandidateIsFocused(cell) ?
+        WTElementColor(WTCurrent, WTDark(cell), @"candidateFocus", @"tint") : nil;
+    WTStyleLabel(WTObject(cell, NSSelectorFromString(@"textLabel")), WTCurrent, nil, tint);
 }
 
 static void WTCandidateFocus(UIView *cell, SEL selector) {
@@ -620,12 +757,66 @@ static void WTCandidateFocus(UIView *cell, SEL selector) {
     WTRoundedBackdrop(cell, &WTCandidateFocusKey, color, cell.bounds, corner);
 }
 
+static CGRect WTCandidateNativeFrame(UIView *view) {
+    CGRect frame = view.frame;
+    NSArray<NSValue *> *saved = objc_getAssociatedObject(view, &WTCandidateFrameKey);
+    return saved && CGRectEqualToRect(frame, saved[1].CGRectValue) ? saved[0].CGRectValue : frame;
+}
+
+static void WTCandidateSetFrame(UIView *view, CGRect native, CGRect adjusted) {
+    if (!view) return;
+    NSArray<NSValue *> *saved = CGRectEqualToRect(native, adjusted) ? nil :
+        @[[NSValue valueWithCGRect:native], [NSValue valueWithCGRect:adjusted]];
+    objc_setAssociatedObject(view, &WTCandidateFrameKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!CGRectEqualToRect(view.frame, adjusted)) view.frame = adjusted;
+}
+
+static CGRect WTCandidateGeometry(UIView *view, UIButton *expand) {
+    CGRect bounds = view.bounds;
+    NSNumber *width = WTOn() ? WTElementMetric(WTCurrent, @"candidateBar", @"width") : nil;
+    NSNumber *height = WTOn() ? WTElementMetric(WTCurrent, @"candidateBar", @"height") : nil;
+    CGFloat dx = width ? MAX(0, (CGRectGetWidth(bounds) - width.doubleValue) / 2) : 0;
+    CGFloat dy = height ? MAX(0, (CGRectGetHeight(bounds) - height.doubleValue) / 2) : 0;
+
+    Ivar arrangeIvar = class_getInstanceVariable(WTCandidateViewClass, "_arrangeView");
+    UIView *arrange = arrangeIvar ? object_getIvar(view, arrangeIvar) : nil;
+    if ([arrange isKindOfClass:UIView.class]) {
+        CGRect native = WTCandidateNativeFrame(arrange);
+        dx = MIN(dx, MAX(0, (CGRectGetWidth(native) - 20) / 2));
+        CGFloat insetY = MIN(dy, MAX(0, (CGRectGetHeight(native) - 16) / 2));
+        WTCandidateSetFrame(arrange, native, CGRectInset(native, dx, insetY));
+    }
+    if (expand.superview == view) {
+        CGRect native = WTCandidateNativeFrame(expand);
+        WTCandidateSetFrame(expand, native, CGRectOffset(native, -dx, 0));
+    }
+    return CGRectInset(bounds, dx, dy);
+}
+
 static void WTCandidateLayout(UIView *view, SEL selector) {
     WTOriginalCandidateLayout(view, selector);
+    BOOL hide = WTOn() && ![WTCurrent[WTCandidateVisible] boolValue];
+    NSArray<NSNumber *> *visibility = objc_getAssociatedObject(view, &WTCandidateVisibilityKey);
+    if (hide && !visibility) {
+        objc_setAssociatedObject(view, &WTCandidateVisibilityKey,
+            @[@(view.alpha), @(view.userInteractionEnabled)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (!hide && visibility) {
+        view.alpha = visibility[0].doubleValue;
+        view.userInteractionEnabled = visibility[1].boolValue;
+        objc_setAssociatedObject(view, &WTCandidateVisibilityKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (hide) {
+        view.alpha = 0;
+        view.userInteractionEnabled = NO;
+        return;
+    }
+    UIButton *expand = WTObject(view, NSSelectorFromString(@"expandButton"));
+    CGRect region = WTCandidateGeometry(view, expand);
     UIColor *color = WTOn() ? WTElementColor(WTCurrent, WTDark(view), @"candidateBar", @"fill") : nil;
     NSNumber *radius = WTOn() ? WTElementMetric(WTCurrent, @"candidateBar", @"radius") : nil;
     id base = objc_getAssociatedObject(view, &WTCandidateBarBaseKey);
-    if (color || radius) {
+    BOOL resized = !CGRectEqualToRect(region, view.bounds);
+    if (color || radius || (resized && (base || view.backgroundColor))) {
         UIColor *native = view.backgroundColor;
         if (!base || (native && CGColorGetAlpha(native.CGColor) > 0)) {
             base = native ?: NSNull.null;
@@ -637,8 +828,8 @@ static void WTCandidateLayout(UIView *view, SEL selector) {
         view.backgroundColor = base == NSNull.null ? nil : base;
         objc_setAssociatedObject(view, &WTCandidateBarBaseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    WTRoundedBackdrop(view, &WTCandidateBarKey, color, view.bounds, radius ? radius.doubleValue : 8);
-    WTToolbarButton(WTObject(view, NSSelectorFromString(@"expandButton")), @"candidateExpand");
+    WTRoundedBackdrop(view, &WTCandidateBarKey, color, region, radius ? radius.doubleValue : 8);
+    WTToolbarButton(expand, @"candidateExpand");
 }
 
 static NSUInteger WTRefreshView(UIView *view) {

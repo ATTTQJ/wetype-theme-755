@@ -87,6 +87,19 @@
     UITableViewCell *source = [tableView cellForRowAtIndexPath:path];
     if (self.icons) {
         self.selectedKey = WTIconSlots()[path.row][0];
+        if ([self.selectedKey isEqual:@"brand"]) {
+            __weak WTDetailController *weakSelf = self;
+            [self.navigationController pushViewController:WTContentSettingsController(@"logo", self.values,
+                ^BOOL(NSDictionary *next) {
+                    WTDetailController *owner = weakSelf;
+                    if (!owner || !owner.save(next)) return NO;
+                    owner.values = next;
+                    [owner.tableView reloadData];
+                    return YES;
+                }) animated:YES];
+            return;
+        }
+        NSString *slot = self.selectedKey;
         UIAlertController *options = [UIAlertController alertControllerWithTitle:source.textLabel.text
                                          message:nil preferredStyle:UIAlertControllerStyleActionSheet];
         [options addAction:[UIAlertAction actionWithTitle:@"从文件导入" style:UIAlertActionStyleDefault
@@ -96,12 +109,14 @@
             picker.delegate = self;
             [self presentViewController:picker animated:YES completion:nil];
         }]];
-        if ([self.selectedKey isEqualToString:@"brand"]) {
-            [options addAction:[UIAlertAction actionWithTitle:@"隐藏图标" style:UIAlertActionStyleDefault
-                  handler:^(__unused UIAlertAction *action) {
-                [self storeValue:@{@"hidden":@YES} group:WTIconAssets key:self.selectedKey];
+        NSNumber *size = WTElementMetric(self.values, slot, @"iconSize");
+        NSString *sizeTitle = size ? [NSString stringWithFormat:@"图标大小（%@ pt）", size] : @"图标大小";
+        [options addAction:[UIAlertAction actionWithTitle:sizeTitle style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *action) {
+                WTEditMetric(self, @"图标大小", @"iconSize", size, ^(NSNumber *value) {
+                    [self storeValue:value group:@"elementMetrics" key:[slot stringByAppendingString:@".iconSize"]];
+                });
             }]];
-        }
         [options addAction:[UIAlertAction actionWithTitle:@"恢复默认" style:UIAlertActionStyleDefault
               handler:^(__unused UIAlertAction *action) {
             [self storeValue:nil group:WTIconAssets key:self.selectedKey];

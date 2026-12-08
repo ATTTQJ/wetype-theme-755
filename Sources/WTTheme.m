@@ -11,7 +11,7 @@
 #define WT_APP_GROUP ""
 #endif
 
-NSString *const WTVersion = @"0.2.6";
+NSString *const WTVersion = @"0.2.7";
 NSString *const WTEnabled = @"enabled";
 NSString *const WTPalette = @"palette";
 NSString *const WTRadius = @"radius";
@@ -25,6 +25,9 @@ NSString *const WTIconAssets = @"iconAssets";
 NSString *const WTAudioAsset = @"audioAsset";
 NSString *const WTReturnMode = @"returnMode";
 NSString *const WTReturnText = @"returnText";
+NSString *const WTReturnStatesKey = @"returnStates";
+NSString *const WTLogoKey = @"logoStyle";
+NSString *const WTCandidateVisible = @"candidateVisible";
 CFStringRef const WTReloadNotification = CFSTR("com.wetype-theme.appearance.reload." WT_APP_GROUP);
 
 NSString *const WTRevision = @"revision";
@@ -36,7 +39,7 @@ NSString *WTAcknowledgementName(NSString *revision) {
 
 NSDictionary *WTDefaults(void) {
     return @{WTEnabled:@NO, WTPalette:@(WTPaletteOriginal), WTRadius:@9, WTGap:@0, WTFont:@0, WTIcons:@0,
-             WTAutoReload:@YES, WTCustomColors:@{}, WTFontAsset:@{}, WTIconAssets:@{}, WTAudioAsset:@{}, WTReturnMode:@(WTReturnOriginal), WTReturnText:@"", @"elementMetrics":@{}};
+             WTAutoReload:@YES, WTCustomColors:@{}, WTFontAsset:@{}, WTIconAssets:@{}, WTAudioAsset:@{}, WTReturnMode:@(WTReturnOriginal), WTReturnText:@"", @"elementMetrics":@{}, WTReturnStatesKey:@{}, WTLogoKey:@{}, WTCandidateVisible:@YES};
 }
 
 NSURL *WTContainerURL(void) {
@@ -83,7 +86,7 @@ NSDictionary *WTReadSettingsWithStatus(NSString **status) {
     if (status) *status = @"ok";
     NSMutableDictionary *valid = [WTDefaults() mutableCopy];
     NSDictionary *maximum = @{WTEnabled:@1, WTPalette:@(WTPaletteMatte), WTRadius:@14, WTGap:@3, WTFont:@2,
-                              WTIcons:@1, WTAutoReload:@1, WTLiveApply:@1, WTReturnMode:@(WTReturnCustomImage)};
+                              WTIcons:@1, WTAutoReload:@1, WTLiveApply:@1, WTReturnMode:@(WTReturnCustomImage), WTCandidateVisible:@1};
     for (NSString *key in maximum) {
         NSNumber *number = saved[key];
         if ([number isKindOfClass:NSNumber.class] && isfinite(number.doubleValue) &&
@@ -91,12 +94,11 @@ NSDictionary *WTReadSettingsWithStatus(NSString **status) {
             valid[key] = number;
         }
     }
-    for (NSString *key in @[WTCustomColors, WTFontAsset, WTIconAssets, WTAudioAsset, @"elementMetrics"]) {
+    for (NSString *key in @[WTCustomColors, WTFontAsset, WTIconAssets, WTAudioAsset, @"elementMetrics", WTReturnStatesKey, WTLogoKey]) {
         if ([saved[key] isKindOfClass:NSDictionary.class]) valid[key] = saved[key];
     }
     NSString *returnText = saved[WTReturnText];
-    if ([returnText isKindOfClass:NSString.class] && returnText.length <= 64 &&
-        [returnText rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location == NSNotFound) {
+    if (WTValidCaption(returnText)) {
         valid[WTReturnText] = returnText;
     }
     NSString *revision = saved[WTRevision];
@@ -145,14 +147,62 @@ UIColor *WTElementColor(NSDictionary *settings, BOOL dark, NSString *element, NS
     return WTColorOverride(settings, key);
 }
 
+NSRange WTMetricLimits(NSString *metric) {
+    if ([metric isEqual:@"size"]) return NSMakeRange(16, 28);
+    if ([metric isEqual:@"iconSize"]) return NSMakeRange(8, 28);
+    if ([metric isEqual:@"textSize"]) return NSMakeRange(8, 26);
+    if ([metric isEqual:@"width"]) return NSMakeRange(100, 600);
+    if ([metric isEqual:@"height"]) return NSMakeRange(28, 36);
+    return NSMakeRange(0, 24);
+}
+
 NSNumber *WTElementMetric(NSDictionary *settings, NSString *element, NSString *metric) {
     NSString *key = [NSString stringWithFormat:@"%@.%@", element, metric];
     id number = settings[@"elementMetrics"][key];
     if (![number isKindOfClass:NSNumber.class]) return nil;
     double value = [number doubleValue];
-    double minimum = [metric isEqual:@"size"] ? 16 : 0;
-    double maximum = [metric isEqual:@"size"] ? 44 : 24;
-    return isfinite(value) && value >= minimum && value <= maximum ? number : nil;
+    NSRange limits = WTMetricLimits(metric);
+    return isfinite(value) && value >= limits.location && value <= NSMaxRange(limits) ? number : nil;
+}
+
+BOOL WTValidCaption(id text) {
+    return [text isKindOfClass:NSString.class] && [text length] > 0 && [text length] <= 64 &&
+           [(NSString *)text rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location == NSNotFound;
+}
+
+NSArray<NSArray<NSString *> *> *WTReturnStates(void) {
+    return @[@[@"newline", @"换行", @"換行", @"Return", @"↵"],
+             @[@"done", @"完成", @"Done"], @[@"confirm", @"确定", @"確定", @"确认", @"確認", @"OK", @"Confirm"],
+             @[@"send", @"发送", @"發送", @"Send"], @[@"search", @"搜索", @"搜尋", @"Search"],
+             @[@"go", @"前往", @"Go"], @[@"next", @"下一项", @"下一項", @"Next"],
+             @[@"join", @"加入", @"Join"], @[@"continue", @"继续", @"繼續", @"Continue"],
+             @[@"route", @"路线", @"路線", @"Route"], @[@"emergency", @"紧急电话", @"緊急電話", @"Emergency Call"]];
+}
+
+NSString *WTReturnStateForTitle(NSString *title) {
+    if (![title isKindOfClass:NSString.class]) return nil;
+    for (NSArray<NSString *> *entry in WTReturnStates())
+        for (NSUInteger i = 1; i < entry.count; i++)
+            if ([entry[i] caseInsensitiveCompare:title] == NSOrderedSame) return entry[0];
+    return nil;
+}
+
+NSDictionary *WTReturnPreferences(NSDictionary *settings, NSString *state) {
+    if (!state.length) return @{};
+    id entry = settings[WTReturnStatesKey][state];
+    if ([entry isKindOfClass:NSDictionary.class]) return entry;
+    if ([state isEqual:@"newline"] || [state isEqual:@"done"]) {
+        return @{@"mode":settings[WTReturnMode] ?: @(WTReturnOriginal),
+                 @"text":settings[WTReturnText] ?: @""};
+    }
+    return @{};
+}
+
+NSString *WTReturnIconSlot(NSDictionary *settings, NSString *state) {
+    if (!state.length) return nil;
+    NSString *slot = [@"return." stringByAppendingString:state];
+    if (settings[WTIconAssets][slot]) return slot;
+    return [state isEqual:@"newline"] || [state isEqual:@"done"] ? @"return" : slot;
 }
 
 UIColor *WTThemeColor(NSDictionary *settings, BOOL dark, NSString *role) {

@@ -37,6 +37,19 @@ FOUNDATION_EXPORT UIFont *WTFontWithChoice(UIFont *font, NSInteger choice);
 FOUNDATION_EXPORT UIColor *WTThemeColor(NSDictionary *settings, BOOL dark, NSString *role);
 FOUNDATION_EXPORT UIColor *WTElementColor(NSDictionary *settings, BOOL dark, NSString *element, NSString *role);
 FOUNDATION_EXPORT NSNumber *WTElementMetric(NSDictionary *settings, NSString *element, NSString *metric);
+FOUNDATION_EXPORT NSRange WTMetricLimits(NSString *metric);
+FOUNDATION_EXPORT BOOL WTValidCaption(id text);
+FOUNDATION_EXPORT NSArray<NSArray<NSString *> *> *WTReturnStates(void);
+FOUNDATION_EXPORT NSString *WTReturnStateForTitle(NSString *title);
+FOUNDATION_EXPORT NSDictionary *WTReturnPreferences(NSDictionary *settings, NSString *state);
+FOUNDATION_EXPORT NSString *WTReturnIconSlot(NSDictionary *settings, NSString *state);
+FOUNDATION_EXPORT NSString *const WTReturnStatesKey;
+FOUNDATION_EXPORT NSString *const WTLogoKey;
+FOUNDATION_EXPORT NSString *const WTCandidateVisible;
+FOUNDATION_EXPORT void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSNumber *current,
+                                   void (^save)(NSNumber *value));
+FOUNDATION_EXPORT UITableViewController *WTContentSettingsController(NSString *page, NSDictionary *values,
+                                                                     BOOL (^save)(NSDictionary *values));
 FOUNDATION_EXPORT UITableViewController *WTElementSettingsController(NSDictionary *settings,
                                                                   BOOL (^save)(NSDictionary *values));
 FOUNDATION_EXPORT UIFont *WTThemeFont(NSDictionary *settings, UIFont *base);
