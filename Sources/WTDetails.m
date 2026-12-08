@@ -60,6 +60,8 @@
         if (color) {
             UIView *swatch = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 24, 24)];
             swatch.backgroundColor = color;
+            CGFloat alpha = CGColorGetAlpha(color.CGColor);
+            if (alpha < 1.0) cell.detailTextLabel.text = [NSString stringWithFormat:@"%.0f%% 不透明度", alpha * 100];
             swatch.layer.cornerRadius = 12;
             cell.accessoryView = swatch;
         } else {
@@ -131,7 +133,7 @@
     UIColorPickerViewController *picker = [UIColorPickerViewController new];
     picker.title = title;
     picker.delegate = self;
-    picker.supportsAlpha = NO;
+    picker.supportsAlpha = YES;
     UIColor *initial = WTThemeColor(self.values, path.section != 0, self.colors[path.row][0]);
     if (initial) picker.selectedColor = initial;
     [self presentViewController:picker animated:YES completion:nil];

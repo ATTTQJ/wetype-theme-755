@@ -12,6 +12,11 @@ FOUNDATION_EXPORT NSString *const WTCustomColors;
 FOUNDATION_EXPORT NSString *const WTFontAsset;
 FOUNDATION_EXPORT NSString *const WTIconAssets;
 FOUNDATION_EXPORT NSString *const WTAudioAsset;
+FOUNDATION_EXPORT NSString *const WTReturnMode;
+FOUNDATION_EXPORT NSString *const WTReturnText;
+typedef NS_ENUM(NSInteger, WTReturnStyle) {
+    WTReturnOriginal, WTReturnCustomText, WTReturnCustomImage
+};
 FOUNDATION_EXPORT CFStringRef const WTReloadNotification;
 
 FOUNDATION_EXPORT NSDictionary *WTDefaults(void);

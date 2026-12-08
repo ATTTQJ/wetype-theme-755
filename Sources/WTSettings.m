@@ -9,6 +9,7 @@
 @property(nonatomic, weak) UIButton *entryButton;
 @property(nonatomic, strong) UITextField *previewField;
 @property(nonatomic, weak) UIDocumentPickerViewController *audioPicker;
+@property(nonatomic, weak) UIDocumentPickerViewController *returnPicker;
 @property(nonatomic, strong) UILabel *reloadStatus;
 @property(nonatomic) int acknowledgementToken;
 @property(nonatomic, copy) NSString *waitingRevision;
@@ -50,7 +51,7 @@
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 5; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@1, @2, @7, @4, @1][section] integerValue];
+    return [@[@1, @2, @8, @4, @1][section] integerValue];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -125,7 +126,7 @@
     cell.textLabel.adjustsFontForContentSizeCategory = YES;
     cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
     if (path.section == 2) {
-        cell.textLabel.text = @[@"启用主题", @"配色预设", @"自定义配色", @"字体", @"图标预设", @"自定义图标", @"按键音"][path.row];
+        cell.textLabel.text = @[@"启用主题", @"配色预设", @"自定义配色", @"字体", @"图标预设", @"自定义图标", @"按键音", @"回车键"][path.row];
         if (path.row == 0) {
             cell.accessoryView = [self switchForKey:WTEnabled title:cell.textLabel.text];
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
@@ -136,6 +137,11 @@
                 [self optionsForKey:WTFont][[self.values[WTFont] integerValue]];
             if (path.row == 4) cell.detailTextLabel.text = [self optionsForKey:WTIcons][[self.values[WTIcons] integerValue]];
             if (path.row == 6) cell.detailTextLabel.text = self.values[WTAudioAsset][@"name"] ?: @"输入法原声";
+            if (path.row == 7) {
+                NSInteger mode = [self.values[WTReturnMode] integerValue];
+                cell.detailTextLabel.text = mode == WTReturnCustomText ? self.values[WTReturnText] :
+                    mode == WTReturnCustomImage ? @"自定义图标" : @"输入法默认";
+            }
         }
     } else if (path.section == 1) {
         NSString *key = path.row == 0 ? WTRadius : WTGap;
@@ -367,15 +373,86 @@
     [self presentViewController:options animated:YES completion:nil];
 }
 
+- (void)editReturnText {
+    UIAlertController *editor = [UIAlertController alertControllerWithTitle:@"自定义回车键文字"
+        message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [editor addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.text = self.values[WTReturnText];
+        field.placeholder = @"例如 Return ↵";
+        field.accessibilityLabel = @"回车键文字";
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [editor addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak UIAlertController *weakEditor = editor;
+    [editor addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *action) {
+            NSString *text = [weakEditor.textFields.firstObject.text
+                stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (!text.length || text.length > 64 ||
+                [text rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) {
+                UIAlertController *notice = [UIAlertController alertControllerWithTitle:@"请输入简短的单行文字"
+                    message:nil preferredStyle:UIAlertControllerStyleAlert];
+                [notice addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+                [self presentViewController:notice animated:YES completion:nil];
+                return;
+            }
+            NSMutableDictionary *next = [self.values mutableCopy];
+            next[WTReturnMode] = @(WTReturnCustomText);
+            next[WTReturnText] = text;
+            if (![self save:next]) [self showError:@"回车键设置保存失败" error:nil];
+        }]];
+    [self presentViewController:editor animated:YES completion:nil];
+}
+
+- (void)showReturnOptionsFrom:(UITableViewCell *)cell {
+    UIAlertController *options = [UIAlertController alertControllerWithTitle:@"回车键"
+        message:@"适用于普通换行键。" preferredStyle:UIAlertControllerStyleActionSheet];
+    [options addAction:[UIAlertAction actionWithTitle:@"输入法默认" style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *action) { [self setValue:@(WTReturnOriginal) forThemeKey:WTReturnMode]; }]];
+    [options addAction:[UIAlertAction actionWithTitle:@"自定义文字" style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *action) { [self editReturnText]; }]];
+    if (self.values[WTIconAssets][@"return"]) {
+        [options addAction:[UIAlertAction actionWithTitle:@"使用已导入图标" style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *action) {
+                [self setValue:@(WTReturnCustomImage) forThemeKey:WTReturnMode];
+            }]];
+    }
+    [options addAction:[UIAlertAction actionWithTitle:@"导入图标" style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *action) {
+            UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
+                initForOpeningContentTypes:@[UTTypeImage] asCopy:YES];
+            picker.delegate = self;
+            self.returnPicker = picker;
+            [self presentViewController:picker animated:YES completion:nil];
+        }]];
+    [options addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    options.popoverPresentationController.sourceView = cell;
+    options.popoverPresentationController.sourceRect = cell.bounds;
+    [self presentViewController:options animated:YES completion:nil];
+}
+
 - (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     if (urls.count != 1) return;
     BOOL isSound = picker == self.audioPicker;
+    BOOL isReturn = picker == self.returnPicker;
+    WTAssetKind kind = isSound ? WTAssetAudio : isReturn ? WTAssetIcon : WTAssetFont;
+    NSString *name = isSound ? @"音效" : isReturn ? @"回车键图标" : @"字体";
     NSError *error = nil;
-    NSDictionary *asset = WTImportThemeAsset(urls.firstObject, isSound ? WTAssetAudio : WTAssetFont, &error);
-    if (!asset) { [self showError:isSound ? @"音效导入失败" : @"字体导入失败" error:error]; return; }
+    NSDictionary *asset = WTImportThemeAsset(urls.firstObject, kind, &error);
+    if (!asset) {
+        [self showError:[name stringByAppendingString:@"导入失败"] error:error];
+        return;
+    }
     NSMutableDictionary *next = [self.values mutableCopy];
-    next[isSound ? WTAudioAsset : WTFontAsset] = asset;
-    if (![self save:next]) [self showError:isSound ? @"音效保存失败" : @"字体保存失败" error:nil];
+    if (isReturn) {
+        NSMutableDictionary *icons = [next[WTIconAssets] mutableCopy];
+        icons[@"return"] = asset;
+        next[WTIconAssets] = icons;
+        next[WTReturnMode] = @(WTReturnCustomImage);
+    } else {
+        next[isSound ? WTAudioAsset : WTFontAsset] = asset;
+    }
+    if (![self save:next]) [self showError:[name stringByAppendingString:@"保存失败"] error:nil];
 }
 
 - (void)choosePreset:(NSString *)key from:(UITableViewCell *)cell {
@@ -436,7 +513,9 @@
         [tableView scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]
                          atScrollPosition:UITableViewScrollPositionTop animated:YES];
     } else if (path.section == 2) {
-        if (path.row == 6) {
+        if (path.row == 7) {
+            [self showReturnOptionsFrom:[tableView cellForRowAtIndexPath:path]];
+        } else if (path.row == 6) {
             [self showClickSoundOptionsFrom:[tableView cellForRowAtIndexPath:path]];
         } else if (path.row == 2 || path.row == 5) {
             __weak WTSettingsController *weakSelf = self;

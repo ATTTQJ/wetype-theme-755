@@ -11,6 +11,7 @@ static __weak UIViewController *WTKeyboardController;
 static void (*WTOriginalKeyboardAppear)(id, SEL, BOOL);
 static void (*WTOriginalKeyLayout)(id, SEL);
 static void (*WTOriginalReturnStyle)(id, SEL);
+static NSString *(*WTOriginalReturnText)(id, SEL);
 static Class WTReturnKeyClass;
 static void (*WTOriginalToolbarAppearance)(id, SEL);
 static void (*WTOriginalInputLayout)(id, SEL);
@@ -167,16 +168,29 @@ static UIImage *WTKeyIcon(id key, SEL selector) {
     return rendered ?: original;
 }
 
+static BOOL WTIsNewlineTitle(NSString *title) {
+    return [title isEqual:@"换行"] || [title isEqual:@"換行"] ||
+           [title isEqual:@"Return"] || [title isEqual:@"return"];
+}
+
+static NSString *WTCustomReturnText(id key, SEL selector) {
+    NSString *original = WTOriginalReturnText(key, selector);
+    if (!WTOn() || [WTCurrent[WTReturnMode] integerValue] != WTReturnCustomText ||
+        !WTIsNewlineTitle(original)) return original;
+    NSString *custom = WTCurrent[WTReturnText];
+    return custom.length ? custom : original;
+}
+
 static void WTUpdateReturnIcon(UIView *key) {
     UIImageView *overlay = objc_getAssociatedObject(key, &WTReturnImageKey);
-    UIImage *custom = WTOn() ? WTThemeImage(WTCurrent, @"return") : nil;
+    BOOL imageMode = WTOn() && [WTCurrent[WTReturnMode] integerValue] == WTReturnCustomImage;
+    UIImage *custom = imageMode ? WTThemeImage(WTCurrent, @"return") : nil;
     if (!overlay && !custom) return;
     UILabel *label = WTObject(key, NSSelectorFromString(@"label"));
     if (![label isKindOfClass:UILabel.class]) return;
 
     NSString *title = WTObject(key, NSSelectorFromString(@"mainTextForCurrentState"));
-    BOOL newline = [title isEqual:@"换行"] || [title isEqual:@"換行"] ||
-                   [title isEqual:@"Return"] || [title isEqual:@"return"];
+    BOOL newline = WTIsNewlineTitle(title);
     CGFloat width = CGRectGetWidth(key.bounds) - 10;
     CGFloat height = MIN(22, CGRectGetHeight(key.bounds) * 0.55);
     if (!custom || !newline || width < 10 || height < 8) {
@@ -208,7 +222,8 @@ static void WTUpdateReturnIcon(UIView *key) {
 
 static void WTReturnStyleChanged(UIView *key, SEL selector) {
     WTOriginalReturnStyle(key, selector);
-    if (objc_getAssociatedObject(key, &WTReturnImageKey) || (WTOn() && WTCurrent[WTIconAssets][@"return"]))
+    if (objc_getAssociatedObject(key, &WTReturnImageKey) ||
+        (WTOn() && [WTCurrent[WTReturnMode] integerValue] == WTReturnCustomImage))
         [key setNeedsLayout];
 }
 
@@ -318,6 +333,8 @@ static NSUInteger WTRefreshView(UIView *view) {
     BOOL key = [view isKindOfClass:NSClassFromString(@"WBKeyView")];
     if (key) {
         WTUpdateAppearance(view, @"setNeedsUpdateAppearance");
+        if (WTReturnKeyClass && [view isKindOfClass:WTReturnKeyClass])
+            WTUpdateAppearance(view, @"setNeedsUpdateMainTitle");
         WTUpdateAppearance(view, @"setNeedsUpdateTitleFont");
         WTUpdateAppearance(view, @"setNeedsUpdateImage");
     } else if ([view isKindOfClass:NSClassFromString(@"WBFunctionToolBar")]) {
@@ -445,6 +462,8 @@ void WTInstallKeyboardTheme(void) {
     WTCurrent = WTReadSettings();
     Class key = NSClassFromString(@"WBKeyView");
     WTReturnKeyClass = NSClassFromString(@"WBReturnKeyView");
+    WTOriginalReturnText = (NSString *(*)(id, SEL))WTReplaceMethod(WTReturnKeyClass,
+        NSSelectorFromString(@"mainTextForCurrentState"), (IMP)WTCustomReturnText, '@', 2);
     WTOriginalReturnStyle = (void (*)(id, SEL))WTReplaceMethod(WTReturnKeyClass,
         NSSelectorFromString(@"updateReturnStyle"), (IMP)WTReturnStyleChanged, 'v', 2);
     WTOriginalKeyLayout = (void (*)(id, SEL))WTReplaceMethod(key, @selector(layoutSubviews),
