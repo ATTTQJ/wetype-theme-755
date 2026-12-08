@@ -78,7 +78,7 @@
         self.previewField = [UITextField new];
         self.previewField.placeholder = @"点此试用真实键盘";
         self.previewField.borderStyle = UITextBorderStyleRoundedRect;
-        self.previewField.returnKeyType = UIReturnKeyDone;
+        self.previewField.returnKeyType = UIReturnKeyDefault;
         self.previewField.delegate = self;
         self.previewField.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
         self.previewField.adjustsFontForContentSizeCategory = YES;
@@ -406,7 +406,7 @@
 
 - (void)showReturnOptionsFrom:(UITableViewCell *)cell {
     UIAlertController *options = [UIAlertController alertControllerWithTitle:@"回车键"
-        message:@"适用于普通换行键。" preferredStyle:UIAlertControllerStyleActionSheet];
+        message:@"适用于换行和完成键。" preferredStyle:UIAlertControllerStyleActionSheet];
     [options addAction:[UIAlertAction actionWithTitle:@"输入法默认" style:UIAlertActionStyleDefault
         handler:^(__unused UIAlertAction *action) { [self setValue:@(WTReturnOriginal) forThemeKey:WTReturnMode]; }]];
     [options addAction:[UIAlertAction actionWithTitle:@"自定义文字" style:UIAlertActionStyleDefault

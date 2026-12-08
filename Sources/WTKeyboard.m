@@ -1,6 +1,8 @@
 #import "WTTheme.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
+#import <string.h>
 #import <notify.h>
 #import <errno.h>
 #import <fcntl.h>
@@ -26,15 +28,26 @@ static void (*WTOriginalDidAppear)(id, SEL, BOOL);
 static void WTObserveVisibleSettings(void);
 static void WTReloadKeyboard(NSString *trigger, BOOL liveOnly);
 static id (*WTOriginalBackground)(id, SEL);
+static id (*WTOriginalForeground)(id, SEL);
+static CGFloat (*WTOriginalItemRadius)(id, SEL);
+static void (*WTOriginalSetTitle)(id, SEL, NSString *);
+static void (*WTOriginalSetUpTitle)(id, SEL, NSString *);
 static id (*WTOriginalTint)(id, SEL);
-static id (*WTOriginalMainFont)(id, SEL);
-static id (*WTOriginalUpFont)(id, SEL);
 static id (*WTOriginalCandidateFont)(id, SEL);
 static id (*WTOriginalIcon)(id, SEL);
 static char WTMaskKey;
 static char WTBaseTintKey;
-static char WTBaseBackgroundKey;
-static char WTBaseIconKey;
+static char WTPanelColorLayerKey;
+static char WTKeyFontActiveKey;
+static char WTLabelOriginalTextKey;
+static char WTLabelStyledTextKey;
+static char WTLabelFontSettingsKey;
+static char WTToolbarSlotKey;
+static char WTToolbarOriginalImagesKey;
+static char WTToolbarReplacementsKey;
+static Class WTToolBarButtonClass;
+static void (*WTOriginalSetButtonImage)(UIButton *, SEL, UIImage *, UIControlState);
+static UIButton *(*WTOriginalLogoFactory)(id, SEL);
 static char WTReturnImageKey;
 static char WTNativeReturnHiddenKey;
 
@@ -81,13 +94,30 @@ static NSInteger WTShiftIndex(id key) {
     return ((NSInteger (*)(id, SEL))method_getImplementation(method))(key, state);
 }
 
-static UIColor *WTBackground(id key, SEL selector) {
-    UIColor *original = WTOriginalBackground(key, selector);
+static UIColor *WTKeyFillOverride(id key) {
+    if (!WTOn()) return nil;
     NSString *name = WTKeyName(key);
-    if (!WTOn() || !original || !name.length) return original;
-    BOOL mainKey = name.length == 1 || [name isEqualToString:@"SPACE"];
+    if (!name.length) return nil;
+    unichar character = [name characterAtIndex:0];
+    BOOL letterOrDigit = name.length == 1 && ((character >= 'A' && character <= 'Z') ||
+                                              (character >= '0' && character <= '9'));
+    BOOL mainKey = letterOrDigit || [name isEqualToString:@"SPACE"];
     return WTThemeColor(WTCurrent, WTDark(key), WTHighlighted(key) ? @"pressed" :
-                        mainKey ? @"letter" : @"function") ?: original;
+                        mainKey ? @"letter" : @"function");
+}
+
+static UIColor *WTBackground(id key, SEL selector) {
+    return WTKeyFillOverride(key) ?: WTOriginalBackground(key, selector);
+}
+
+static UIImage *WTForeground(id key, SEL selector) {
+    UIColor *fill = WTKeyFillOverride(key);
+    if (fill && CGColorGetAlpha(fill.CGColor) < 1.0) return nil;
+    return WTOriginalForeground(key, selector);
+}
+
+static CGFloat WTItemRadius(id item, SEL selector) {
+    return WTOn() ? [WTCurrent[WTRadius] doubleValue] : WTOriginalItemRadius(item, selector);
 }
 
 static UIColor *WTTextTint(id key, SEL selector) {
@@ -95,14 +125,54 @@ static UIColor *WTTextTint(id key, SEL selector) {
     return WTOn() && original ? (WTTintForView(key) ?: original) : original;
 }
 
-static UIFont *WTMainFont(id key, SEL selector) {
-    UIFont *original = WTOriginalMainFont(key, selector);
-    return WTOn() ? WTThemeFont(WTCurrent, original) : original;
+static void WTStyleLabel(id label) {
+    SEL setText = @selector(setAttributedText:);
+    if (![label respondsToSelector:setText]) return;
+    NSAttributedString *displayed = WTObject(label, @selector(attributedText));
+    if (![displayed isKindOfClass:NSAttributedString.class] || !displayed.length) return;
+
+    NSAttributedString *previous = objc_getAssociatedObject(label, &WTLabelStyledTextKey);
+    BOOL previouslyStyled = [previous isEqualToAttributedString:displayed];
+    BOOL enabled = WTOn() && ([WTCurrent[WTFont] integerValue] != 0 || [WTCurrent[WTFontAsset] count] > 0);
+    NSArray *fontSettings = enabled ? @[WTCurrent[WTFont] ?: @0, WTCurrent[WTFontAsset] ?: @{}] : nil;
+    if (previouslyStyled && [fontSettings isEqual:objc_getAssociatedObject(label, &WTLabelFontSettingsKey)])
+        return;
+    NSAttributedString *original = previouslyStyled ? objc_getAssociatedObject(label, &WTLabelOriginalTextKey) : displayed;
+    original = original ?: displayed;
+    NSMutableAttributedString *styled = enabled ? [original mutableCopy] : nil;
+    NSRange all = NSMakeRange(0, original.length);
+    if (styled) [original enumerateAttribute:NSFontAttributeName inRange:all options:0
+                    usingBlock:^(id value, NSRange range, __unused BOOL *stop) {
+        if (![value isKindOfClass:UIFont.class]) return;
+        UIFont *font = WTThemeFont(WTCurrent, value);
+        if (font && ![font isEqual:value]) [styled addAttribute:NSFontAttributeName value:font range:range];
+    }];
+    NSAttributedString *result = styled ?: original;
+    if (![result isEqualToAttributedString:displayed])
+        ((void (*)(id, SEL, NSAttributedString *))objc_msgSend)(label, setText, result);
+
+    BOOL changed = styled && ![styled isEqualToAttributedString:original];
+    objc_setAssociatedObject(label, &WTLabelOriginalTextKey, changed ? original : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(label, &WTLabelStyledTextKey, changed ? result : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(label, &WTLabelFontSettingsKey, changed ? fontSettings : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static UIFont *WTUpFont(id key, SEL selector) {
-    UIFont *original = WTOriginalUpFont(key, selector);
-    return WTOn() ? WTThemeFont(WTCurrent, original) : original;
+static void WTStyleKeyLabels(id key) {
+    BOOL enabled = WTOn() && ([WTCurrent[WTFont] integerValue] != 0 || [WTCurrent[WTFontAsset] count] > 0);
+    if (!enabled && !objc_getAssociatedObject(key, &WTKeyFontActiveKey)) return;
+    WTStyleLabel(WTObject(key, NSSelectorFromString(@"label")));
+    WTStyleLabel(WTObject(key, NSSelectorFromString(@"subLabel")));
+    objc_setAssociatedObject(key, &WTKeyFontActiveKey, enabled ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void WTSetTitle(id key, SEL selector, NSString *title) {
+    WTOriginalSetTitle(key, selector, title);
+    WTStyleKeyLabels(key);
+}
+
+static void WTSetUpTitle(id key, SEL selector, NSString *title) {
+    WTOriginalSetUpTitle(key, selector, title);
+    WTStyleKeyLabels(key);
 }
 
 static UIFont *WTCandidateFont(id view, SEL selector) {
@@ -120,11 +190,13 @@ static UIImage *WTSymbol(NSString *name, CGSize size, UIColor *color) {
     return [symbol imageWithTintColor:color renderingMode:UIImageRenderingModeAlwaysOriginal];
 }
 
-static UIImage *WTFitIcon(UIImage *image, CGSize size) {
+static UIImage *WTFitIcon(UIImage *image, CGSize size, CGFloat fraction, CGFloat limit) {
     if (!image || size.width < 4 || size.height < 4 || size.width > 120 || size.height > 120) return nil;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
     return [renderer imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
-        CGFloat scale = MIN(size.width / image.size.width, size.height / image.size.height);
+        CGFloat width = MIN(size.width * fraction, limit);
+        CGFloat height = MIN(size.height * fraction, limit);
+        CGFloat scale = MIN(width / image.size.width, height / image.size.height);
         CGSize fit = CGSizeMake(image.size.width * scale, image.size.height * scale);
         [image drawInRect:CGRectMake((size.width - fit.width) / 2, (size.height - fit.height) / 2,
                                      fit.width, fit.height)];
@@ -158,19 +230,21 @@ static UIImage *WTKeyIcon(id key, SEL selector) {
     }
     UIImage *custom = WTThemeImage(WTCurrent, slot);
     if (!custom && [slot isEqualToString:@"deletePressed"]) custom = WTThemeImage(WTCurrent, @"delete");
-    UIImage *rendered = WTFitIcon(custom, original.size);
+    UIImage *rendered = WTFitIcon(custom, original.size, 0.82, 18);
     if (!rendered && symbol.length && [WTCurrent[WTIcons] boolValue]) {
         UIColor *tint = WTTintForView(key);
         if (!tint && WTOriginalTint)
             tint = WTOriginalTint(key, NSSelectorFromString(@"tintColorForCurrentState"));
-        rendered = WTSymbol(symbol, original.size, tint ?: UIColor.labelColor);
+        CGSize cap = CGSizeMake(MIN(original.size.width, 18), MIN(original.size.height, 18));
+        rendered = WTSymbol(symbol, cap, tint ?: UIColor.labelColor);
     }
     return rendered ?: original;
 }
 
 static BOOL WTIsNewlineTitle(NSString *title) {
     return [title isEqual:@"换行"] || [title isEqual:@"換行"] ||
-           [title isEqual:@"Return"] || [title isEqual:@"return"];
+           [title isEqual:@"Return"] || [title isEqual:@"return"] ||
+           [title isEqual:@"完成"] || [title isEqual:@"Done"] || [title isEqual:@"done"];
 }
 
 static NSString *WTCustomReturnText(id key, SEL selector) {
@@ -186,8 +260,8 @@ static void WTUpdateReturnIcon(UIView *key) {
     BOOL imageMode = WTOn() && [WTCurrent[WTReturnMode] integerValue] == WTReturnCustomImage;
     UIImage *custom = imageMode ? WTThemeImage(WTCurrent, @"return") : nil;
     if (!overlay && !custom) return;
-    UILabel *label = WTObject(key, NSSelectorFromString(@"label"));
-    if (![label isKindOfClass:UILabel.class]) return;
+    UIView *label = WTObject(key, NSSelectorFromString(@"label"));
+    if (![label isKindOfClass:UIView.class]) return;
 
     NSString *title = WTObject(key, NSSelectorFromString(@"mainTextForCurrentState"));
     BOOL newline = WTIsNewlineTitle(title);
@@ -229,6 +303,7 @@ static void WTReturnStyleChanged(UIView *key, SEL selector) {
 
 static void WTKeyLayout(id key, SEL selector) {
     WTOriginalKeyLayout(key, selector);
+    WTStyleKeyLabels(key);
     if (WTReturnKeyClass && [key isKindOfClass:WTReturnKeyClass]) WTUpdateReturnIcon(key);
     id candidate = WTObject(key, NSSelectorFromString(@"backgroundLayer"));
     if (![candidate isKindOfClass:CALayer.class]) return;
@@ -264,42 +339,148 @@ static void WTKeyLayout(id key, SEL selector) {
     [CATransaction commit];
 }
 
-static void WTToolbarButton(UIView *button, NSString *slot, NSString *symbol) {
-    if (![button isKindOfClass:UIView.class]) return;
-    UIColor *baseTint = objc_getAssociatedObject(button, &WTBaseTintKey);
-    UIColor *themeTint = WTOn() ? WTTintForView(button) : nil;
+static NSString *WTToolbarSlot(UIButton *button) {
+    NSString *slot = objc_getAssociatedObject(button, &WTToolbarSlotKey);
+    if (slot) return slot;
+    if (!WTToolBarButtonClass || ![button isKindOfClass:WTToolBarButtonClass]) return nil;
+    SEL selector = NSSelectorFromString(@"func");
+    Method method = class_getInstanceMethod(object_getClass(button), selector);
+    if (!method || strcmp(method_getTypeEncoding(method), "Q16@0:8") != 0) return nil;
+    // Build 755 maps function 23 to icon_keybar_clipboard_24.
+    NSUInteger function = ((NSUInteger (*)(id, SEL))objc_msgSend)(button, selector);
+    return function == 23 ? @"clipboard" : nil;
+}
+
+static BOOL WTToolbarState(NSString *slot, UIControlState state) {
+    if ([slot isEqual:@"clipboard"])
+        return (state & ~(UIControlStateHighlighted | UIControlStateSelected)) == 0;
+    return slot && (state == UIControlStateNormal || state == UIControlStateHighlighted);
+}
+
+static UIImage *WTToolbarReplacement(UIButton *control, NSString *slot, UIImage *base) {
+    if (!WTOn() || !base) return nil;
+    UIImage *custom = WTThemeImage(WTCurrent, slot);
+    NSString *symbol = nil;
+    UIColor *tint = nil;
+    if (!custom && [WTCurrent[WTIcons] boolValue]) {
+        symbol = [slot isEqual:@"clipboard"] ? @"list.clipboard" : [slot isEqual:@"voice"] ? @"mic" : nil;
+        if (symbol) tint = WTTintForView(control) ?: control.tintColor ?: UIColor.labelColor;
+    }
+    if (!custom && !symbol) return nil;
+
+    static NSCache *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 24; });
+    NSArray *dimensions = @[@(base.size.width), @(base.size.height)];
+    NSArray *key = custom ? @[custom, dimensions] : @[symbol, tint, dimensions];
+    UIImage *image = [cache objectForKey:key];
+    if (!image) {
+        CGSize cap = CGSizeMake(MIN(base.size.width, 18), MIN(base.size.height, 18));
+        image = custom ? WTFitIcon(custom, base.size, 0.81, 18) : WTSymbol(symbol, cap, tint);
+        if (image) [cache setObject:image forKey:key];
+    }
+    return image;
+}
+
+static void WTApplyToolbarImage(UIButton *button, SEL selector, UIImage *base, UIControlState state) {
+    NSString *slot = WTToolbarSlot(button);
+    NSMutableDictionary *originals = objc_getAssociatedObject(button, &WTToolbarOriginalImagesKey);
+    NSMutableDictionary *replacements = objc_getAssociatedObject(button, &WTToolbarReplacementsKey);
+    NSNumber *stateKey = @(state);
+    UIImage *replacement = WTToolbarState(slot, state) ? WTToolbarReplacement(button, slot, base) : nil;
+    if (replacement && !replacements) {
+        originals = [NSMutableDictionary new];
+        replacements = [NSMutableDictionary new];
+        objc_setAssociatedObject(button, &WTToolbarOriginalImagesKey, originals, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(button, &WTToolbarReplacementsKey, replacements, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    originals[stateKey] = replacement ? base : nil;
+    replacements[stateKey] = replacement;
+    WTOriginalSetButtonImage(button, selector, replacement ?: base, state);
+}
+
+static void WTSetButtonImage(UIButton *control, SEL selector, UIImage *image, UIControlState state) {
+    if (WTToolbarSlot(control)) WTApplyToolbarImage(control, selector, image, state);
+    else WTOriginalSetButtonImage(control, selector, image, state);
+}
+
+static void WTToolbarButton(id view, NSString *slot) {
+    Class buttonClass = NSClassFromString(@"WBButton");
+    if (!buttonClass || ![view isKindOfClass:buttonClass] || !WTOriginalSetButtonImage) return;
+    UIButton *control = view;
+    slot = slot ?: WTToolbarSlot(control);
+    if (!slot) return;
+    if (!objc_getAssociatedObject(control, &WTToolbarSlotKey))
+        objc_setAssociatedObject(control, &WTToolbarSlotKey, slot, OBJC_ASSOCIATION_COPY_NONATOMIC);
+
+    UIColor *baseTint = objc_getAssociatedObject(control, &WTBaseTintKey);
+    UIColor *themeTint = WTOn() ? WTTintForView(control) : nil;
     if (themeTint) {
-        if (!baseTint) objc_setAssociatedObject(button, &WTBaseTintKey, button.tintColor,
+        if (!baseTint) objc_setAssociatedObject(control, &WTBaseTintKey, control.tintColor,
                                                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        button.tintColor = themeTint;
+        if (![control.tintColor isEqual:themeTint]) control.tintColor = themeTint;
     } else if (baseTint) {
-        button.tintColor = baseTint;
-        objc_setAssociatedObject(button, &WTBaseTintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        control.tintColor = baseTint;
+        objc_setAssociatedObject(control, &WTBaseTintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (![button isKindOfClass:UIButton.class]) return;
-    UIButton *control = (UIButton *)button;
-    UIImage *baseIcon = objc_getAssociatedObject(control, &WTBaseIconKey);
-    UIImage *custom = WTOn() ? WTThemeImage(WTCurrent, slot) : nil;
-    BOOL usePreset = WTOn() && [WTCurrent[WTIcons] boolValue] && symbol.length;
-    if ((custom || usePreset) && !control.selected && !control.highlighted) {
-        UIImage *icon = baseIcon ?: [control imageForState:UIControlStateNormal];
-        UIImage *replacement = WTFitIcon(custom, icon.size);
-        if (!replacement && usePreset) replacement = WTSymbol(symbol, icon.size, button.tintColor ?: UIColor.labelColor);
-        if (replacement) {
-            if (!baseIcon) objc_setAssociatedObject(control, &WTBaseIconKey, icon,
-                                                   OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [control setImage:replacement forState:UIControlStateNormal];
-        }
-    } else if (baseIcon) {
-        [control setImage:baseIcon forState:UIControlStateNormal];
-        objc_setAssociatedObject(control, &WTBaseIconKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    NSDictionary *originals = objc_getAssociatedObject(control, &WTToolbarOriginalImagesKey);
+    NSDictionary *replacements = objc_getAssociatedObject(control, &WTToolbarReplacementsKey);
+    const UIControlState states[] = { UIControlStateNormal, UIControlStateSelected };
+    for (NSUInteger i = 0; i < sizeof(states) / sizeof(states[0]); i++) {
+        UIControlState state = states[i];
+        if (!WTToolbarState(slot, state)) continue;
+        UIImage *current = [control imageForState:state];
+        UIImage *oldReplacement = replacements[@(state)];
+        UIImage *base = oldReplacement && current == oldReplacement ? originals[@(state)] : current;
+        UIImage *replacement = WTToolbarReplacement(control, slot, base);
+        if (current != (replacement ?: base))
+            WTApplyToolbarImage(control, @selector(setImage:forState:), base, state);
     }
+
+    // Native code also sets these two states on some toolbar buttons.
+    for (NSNumber *number in [originals.allKeys copy]) {
+        UIControlState state = number.unsignedIntegerValue;
+        if (!(state & UIControlStateHighlighted)) continue;
+        UIImage *base = originals[number];
+        UIImage *replacement = WTToolbarReplacement(control, slot, base);
+        if (replacements[number] != replacement)
+            WTApplyToolbarImage(control, @selector(setImage:forState:), base, state);
+    }
+}
+
+static UIButton *WTLogoFactory(id factory, SEL selector) {
+    UIButton *button = WTOriginalLogoFactory(factory, selector);
+    WTToolbarButton(button, @"brand");
+    return button;
 }
 
 static void WTToolbarAppearance(id bar, SEL selector) {
     WTOriginalToolbarAppearance(bar, selector);
-    WTToolbarButton(WTObject(bar, NSSelectorFromString(@"voiceInputButton")), @"voice", @"mic");
-    WTToolbarButton(WTObject(bar, NSSelectorFromString(@"pasteboardStayButton")), @"clipboard", @"list.clipboard");
+    WTToolbarButton(WTObject(bar, NSSelectorFromString(@"voiceInputButton")), @"voice");
+    WTToolbarButton(WTObject(bar, NSSelectorFromString(@"pasteboardStayButton")), @"clipboard");
+}
+
+static void WTUpdatePanelColor(UIView *view) {
+    UIColor *background = WTOn() ? WTThemeColor(WTCurrent, WTDark(view), @"background") : nil;
+    CALayer *layer = objc_getAssociatedObject(view, &WTPanelColorLayerKey);
+    if (!background) {
+        [layer removeFromSuperlayer];
+        objc_setAssociatedObject(view, &WTPanelColorLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (!layer) {
+        layer = [CALayer layer];
+        layer.cornerCurve = kCACornerCurveContinuous;
+        layer.cornerRadius = 24;
+        [view.layer insertSublayer:layer atIndex:0];
+        objc_setAssociatedObject(view, &WTPanelColorLayerKey, layer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.frame = view.bounds;
+    layer.backgroundColor = background.CGColor;
+    [CATransaction commit];
 }
 
 static void WTInputLayout(UIView *view, SEL selector) {
@@ -309,17 +490,8 @@ static void WTInputLayout(UIView *view, SEL selector) {
         WTObserveVisibleSettings();
         dispatch_async(dispatch_get_main_queue(), ^{ WTReloadKeyboard(@"input-layout", NO); });
     }
-    WTToolbarButton(WTObject(view, NSSelectorFromString(@"logoButton")), @"brand", nil);
-    id base = objc_getAssociatedObject(view, &WTBaseBackgroundKey);
-    UIColor *background = WTOn() ? WTThemeColor(WTCurrent, WTDark(view), @"background") : nil;
-    if (background) {
-        if (!base) objc_setAssociatedObject(view, &WTBaseBackgroundKey, view.backgroundColor ?: NSNull.null,
-                                               OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        view.backgroundColor = background;
-    } else if (base) {
-        view.backgroundColor = base == NSNull.null ? nil : base;
-        objc_setAssociatedObject(view, &WTBaseBackgroundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+    WTToolbarButton(WTObject(view, NSSelectorFromString(@"logoButton")), @"brand");
+    WTUpdatePanelColor(view);
 }
 
 static void WTUpdateAppearance(UIView *view, NSString *name) {
@@ -337,8 +509,11 @@ static NSUInteger WTRefreshView(UIView *view) {
             WTUpdateAppearance(view, @"setNeedsUpdateMainTitle");
         WTUpdateAppearance(view, @"setNeedsUpdateTitleFont");
         WTUpdateAppearance(view, @"setNeedsUpdateImage");
+        WTStyleKeyLabels(view);
     } else if ([view isKindOfClass:NSClassFromString(@"WBFunctionToolBar")]) {
         WTUpdateAppearance(view, @"updateButtonsAppearance");
+    } else if (WTToolBarButtonClass && [view isKindOfClass:WTToolBarButtonClass]) {
+        WTToolbarButton(view, nil);
     }
     [view setNeedsLayout];
     NSUInteger keys = key ? 1 : 0;
@@ -472,15 +647,32 @@ void WTInstallKeyboardTheme(void) {
                                                            (IMP)WTBackground, '@', 2);
     WTOriginalTint = (id (*)(id, SEL))WTReplaceMethod(key, NSSelectorFromString(@"tintColorForCurrentState"),
                                                      (IMP)WTTextTint, '@', 2);
-    WTOriginalMainFont = (id (*)(id, SEL))WTReplaceMethod(key, NSSelectorFromString(@"mainTextFontForCurrentState"),
-                                                         (IMP)WTMainFont, '@', 2);
-    WTOriginalUpFont = (id (*)(id, SEL))WTReplaceMethod(key, NSSelectorFromString(@"upTextFontForCurrentState"),
-                                                       (IMP)WTUpFont, '@', 2);
+    WTOriginalForeground = (id (*)(id, SEL))WTReplaceMethod(key, NSSelectorFromString(@"foregroundImageForCurrentState"),
+                                                           (IMP)WTForeground, '@', 2);
+    WTOriginalItemRadius = (CGFloat (*)(id, SEL))WTReplaceMethod(NSClassFromString(@"WBKeyViewItem"),
+        @selector(cornerRadius), (IMP)WTItemRadius, 'd', 2);
+    SEL titleSetter = NSSelectorFromString(@"setTitle:");
+    SEL upTitleSetter = NSSelectorFromString(@"setUpTitle:");
+    Method title = key ? class_getInstanceMethod(key, titleSetter) : NULL;
+    Method upTitle = key ? class_getInstanceMethod(key, upTitleSetter) : NULL;
+    if (title && strcmp(method_getTypeEncoding(title), "v24@0:8@16") == 0)
+        WTOriginalSetTitle = (void (*)(id, SEL, NSString *))method_setImplementation(title, (IMP)WTSetTitle);
+    if (upTitle && strcmp(method_getTypeEncoding(upTitle), "v24@0:8@16") == 0)
+        WTOriginalSetUpTitle = (void (*)(id, SEL, NSString *))method_setImplementation(upTitle, (IMP)WTSetUpTitle);
     WTOriginalIcon = (id (*)(id, SEL))WTReplaceMethod(key, NSSelectorFromString(@"imageForCurrentState"),
                                                      (IMP)WTKeyIcon, '@', 2);
     WTOriginalCandidateFont = (id (*)(id, SEL))WTReplaceMethod(NSClassFromString(@"WBSplitCandidateView"),
         NSSelectorFromString(@"syllablesViewItemFont"), (IMP)WTCandidateFont, '@', 2);
 
+    WTToolBarButtonClass = NSClassFromString(@"WBToolBarButton");
+    Class button = NSClassFromString(@"WBButton");
+    Method buttonImage = button ? class_getInstanceMethod(button, @selector(setImage:forState:)) : NULL;
+    if (buttonImage && strcmp(method_getTypeEncoding(buttonImage), "v32@0:8@16Q24") == 0)
+        WTOriginalSetButtonImage = (void (*)(UIButton *, SEL, UIImage *, UIControlState))WTReplaceMethod(
+            button, @selector(setImage:forState:), (IMP)WTSetButtonImage, 'v', 4);
+    Class factory = NSClassFromString(@"WBUIFactory");
+    WTOriginalLogoFactory = (UIButton *(*)(id, SEL))WTReplaceMethod(factory ? object_getClass(factory) : Nil,
+        NSSelectorFromString(@"logoButton"), (IMP)WTLogoFactory, '@', 2);
     WTOriginalToolbarAppearance = (void (*)(id, SEL))WTReplaceMethod(NSClassFromString(@"WBFunctionToolBar"),
         NSSelectorFromString(@"updateButtonsAppearance"), (IMP)WTToolbarAppearance, 'v', 2);
     WTOriginalInputLayout = (void (*)(id, SEL))WTReplaceMethod(NSClassFromString(@"WBMainInputView"),
@@ -490,9 +682,10 @@ void WTInstallKeyboardTheme(void) {
     NSString *notification = (__bridge NSString *)WTReloadNotification;
     uint32_t status = notify_register_dispatch(notification.UTF8String, &reloadToken, dispatch_get_main_queue(),
         ^(__unused int token) { WTReloadKeyboard(@"notification", YES); });
-    WTLog(@"hooks appear=%d/%d disappear=%d layout=%d key=%d color=%d font=%d icon=%d return=%d toolbar=%d notify=%u",
+    WTLog(@"hooks appear=%d/%d disappear=%d layout=%d key=%d fill=%d edge=%d font=%d/%d icon=%d return=%d toolbar=%d/%d logo=%d notify=%u",
           WTOriginalKeyboardAppear != NULL, WTOriginalDidAppear != NULL, WTOriginalDidDisappear != NULL,
           WTOriginalInputLayout != NULL, WTOriginalKeyLayout != NULL, WTOriginalBackground != NULL,
-          WTOriginalMainFont != NULL, WTOriginalIcon != NULL, WTOriginalReturnStyle != NULL,
-          WTOriginalToolbarAppearance != NULL, status);
+          WTOriginalForeground != NULL, WTOriginalSetTitle != NULL, WTOriginalSetUpTitle != NULL,
+          WTOriginalIcon != NULL, WTOriginalReturnStyle != NULL, WTOriginalToolbarAppearance != NULL,
+          WTOriginalSetButtonImage != NULL, WTOriginalLogoFactory != NULL, status);
 }

@@ -143,14 +143,22 @@ UIFont *WTThemeFont(NSDictionary *settings, UIFont *base) {
     if (![name isKindOfClass:NSString.class] || !name.length) {
         return WTFontWithChoice(base, [settings[WTFont] integerValue]);
     }
+    static NSURL *attempted;
     static NSURL *registered;
-    if (![registered isEqual:url]) {
+    static BOOL canUseFont;
+    if (![attempted isEqual:url]) {
         if (registered) CTFontManagerUnregisterFontsForURL((__bridge CFURLRef)registered,
                                                            kCTFontManagerScopeProcess, NULL);
-        BOOL loaded = CTFontManagerRegisterFontsForURL((__bridge CFURLRef)url, kCTFontManagerScopeProcess, NULL);
-        registered = loaded ? url : nil;
+        attempted = [url copy];
+        CFErrorRef registrationError = NULL;
+        BOOL loaded = CTFontManagerRegisterFontsForURL((__bridge CFURLRef)url, kCTFontManagerScopeProcess,
+                                                       &registrationError);
+        registered = loaded ? attempted : nil;
+        canUseFont = [UIFont fontWithName:name size:base.pointSize] != nil;
+        NSError *error = CFBridgingRelease(registrationError);
+        WTLog(@"custom font registered=%d usable=%d status=%ld", loaded, canUseFont, (long)error.code);
     }
-    return registered ? ([UIFont fontWithName:name size:base.pointSize] ?: base) : base;
+    return canUseFont ? ([UIFont fontWithName:name size:base.pointSize] ?: base) : base;
 }
 
 UIImage *WTThemeImage(NSDictionary *settings, NSString *slot) {
