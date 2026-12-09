@@ -71,14 +71,19 @@ int main(void) {
         NSString *group = @"group.test.keyboard";
         NSString *extra = @"group.test.other";
         NSArray *both = @[group, extra];
-        Require([WTSelectAppGroup(both, @[group], extra) isEqual:group], @"select the unique shared group");
-        Require(!WTSelectAppGroup(@[group], @[extra], nil), @"no shared group");
-        Require(!WTSelectAppGroup(both, both, nil), @"ambiguous shared groups must stay unresolved");
-        Require([WTSelectAppGroup(both, both, extra) isEqual:extra], @"honor a preference authorized to both");
+        NSArray *reverse = @[extra, group];
+        NSArray *targets = @[both, reverse, reverse, reverse, reverse, @[group]];
+        Require([WTSelectAppGroup(targets, extra) isEqual:group], @"select the group declared by all six targets");
+        Require(!WTSelectAppGroup(@[both, reverse, @[]], nil), @"every extension must declare the shared group");
+        Require([WTSelectAppGroup(@[both, reverse], nil) isEqual:group], @"use the host order for multiple common groups");
+        Require([WTSelectAppGroup(@[reverse, both], nil) isEqual:extra], @"extension group order must not decide the result");
+        Require([WTSelectAppGroup(@[both, reverse, both], extra) isEqual:extra], @"honor the host configuration when shared by all");
         NSArray *unrelated = @[@"group.com.tencent.xin", @"group.com.tencent.wetypeconnection", group];
-        Require([WTSelectAppGroup(unrelated, unrelated, unrelated.firstObject) isEqual:group], @"ignore auxiliary groups");
-        NSArray *original = @[WTOriginalAppGroup, group];
-        Require([WTSelectAppGroup(original, original, nil) isEqual:WTOriginalAppGroup], @"preserve the original shared group");
+        Require([WTSelectAppGroup(@[unrelated, unrelated], unrelated.firstObject) isEqual:group], @"ignore auxiliary groups as the destination");
+        Require([WTSelectAppGroup(@[@[WTOriginalAppGroup], @[WTOriginalAppGroup]], nil)
+                  isEqual:WTOriginalAppGroup], @"allow the original primary group when signed by all");
+        NSArray *newTeam = @[@[@"group.newteam.wetype"], @[@"group.newteam.wetype"]];
+        Require([WTSelectAppGroup(newTeam, nil) isEqual:@"group.newteam.wetype"], @"select a new signing team's group without a build input");
 
         NSURL *file = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
         NSData *xml = [NSPropertyListSerialization dataWithPropertyList:

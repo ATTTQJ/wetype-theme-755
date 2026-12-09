@@ -1,12 +1,14 @@
-# 微信输入法主题插件 0.3.4
+# 微信输入法主题插件 0.3.5
 
 目标版本为微信输入法 4.0.2，构建号 755。主程序和键盘扩展使用同一个主题库。设置从主程序写入两端共同签名的 App Group，键盘每次出现时读取。
 
 ## 脱壳原包与共享容器
 
-用脱壳原包作为签名工具的输入，将同一份插件分别加载到主程序 `wxkb` 和键盘扩展 `wxkb_plugin.appex`。两端的签名描述文件需要授权同一个 App Group。插件读取两端可执行文件的已签名 App Group，选择共同的组。原版输入法通过系统接口请求 `group.com.tencent.wetype` 容器时，插件使用同一个已获授权且系统允许访问的容器。可以直接从脱壳原包开始，无需先替换组名。
+用脱壳原包作为签名工具的输入。主程序和 `PlugIns` 下的全部扩展需要获准声明同一个 App Group。微信输入法 4.0.2 的五个扩展是键盘、分享、操作、小组件和语音活动。每个需要适配原生请求的进程都要加载同一份 dylib。可以直接从脱壳原包开始，无需先替换包内组名。
 
-换签后只有一个共同组时，插件自动选用它。有多个共同组时，可在构建时指定其中的微信输入法组。若旧组里有主题配置，可以在换签前备份，换签后恢复。诊断日志显示选中的组、容器状态和首次成功接管原生容器请求的记录。
+插件从主程序签名开始选组，所有进程读取同一份主程序和扩展签名。主程序的 `WXKBAppGroupIdentifier` 如有配置且也在所有扩展签名中，就使用该组；否则按主程序签名里的顺序选第一个共同组。主共享目录、主题设置和主程序、分享、操作扩展的包内传送目录，都通过系统容器接口使用所选组。共享容器仍由 iOS 授权。
+
+签名团队变更可以继续使用同一份插件，建议签名配置只声明此包需要的共同组。旧组的主题和资源可以通过「配置备份与恢复」迁移。诊断日志显示选中的组、容器状态和原生容器请求成功的记录。包外其他应用的共享功能取决于对应应用自身的签名权限。
 
 ## 应用内设置
 
@@ -32,7 +34,7 @@
 
 ## GitHub Actions 构建
 
-将本目录作为 GitHub 仓库根目录，在 **Actions → Build WeType Theme → Run workflow** 中可通过 `app_group` 设置优先组。例如早期签名包使用 `group.7GWV248G86.rbeYFY2`。只有主程序和扩展都签有该组时，这个优先值才生效。工作流在 GitHub 的 macOS runner 使用 iPhoneOS SDK 编译 arm64 dylib。
+将本目录作为 GitHub 仓库根目录，在 **Actions → Build WeType Theme → Run workflow** 中直接构建。工作流在 GitHub 的 macOS runner 使用 iPhoneOS SDK 编译 arm64 dylib，构建无需提供组名。
 
 Artifacts 中的 `WeTypeTheme-4.0.2-755-arm64` 包含 `WeTypeTheme.dylib` 和 `SHA256.txt`。签名和打包在本机进行，使用主程序与键盘扩展各自匹配的描述文件。
 
@@ -41,5 +43,5 @@ Artifacts 中的 `WeTypeTheme-4.0.2-755-arm64` 包含 `WeTypeTheme.dylib` 和 `S
 - GitHub 日志显示编译、arm64 架构和动态库文件类型校验通过。
 - 同一库由主程序和 `wxkb_plugin.appex` 使用后，能从主界面打开「键盘外观」。关闭再打开设置页仍保留所选项目。
 - 打开候选栏，键入拼音并点选首项和其他候选字，确认文字进入试打框。放大字号后检查选中框、滑动与展开。切出键盘再切回，检查 26 键和九宫格的圆角与间距、深浅色、删除按下态、大小写三态、表情和中英切换，最后检查语音录制、剪贴板和设置关闭后的恢复。
-- 如果设置页提示共享容器不可用，查看诊断里的 `no_common_signed_group`、`ambiguous_signed_groups` 或 `shared_group_unavailable`，分别核对共同组、优先组和系统容器访问状态。另行记录应用内入口、设置同步和界面效果的真机结果。
-- 入口未显示时，在 iOS 控制台按 `WeTypeTheme 0.3.4` 筛选，确认有 `loaded in wxkb`、`window observers installed` 和 `settings entry attached`。这些消息分别对应识别主程序、注册窗口回调、添加按钮。
+- 如果设置页提示共享容器不可用，查看诊断里的 `no_common_signed_group`、`signed_groups_unreadable` 或 `shared_group_unavailable`，分别核对共同签名组、可读性和系统容器访问状态。真机分别验证冷启动、键盘设置同步、分享和操作扩展、小组件。
+- 入口未显示时，在 iOS 控制台按 `WeTypeTheme 0.3.5` 筛选，确认有 `loaded in wxkb`、`window observers installed` 和 `settings entry attached`。这些消息分别对应识别主程序、注册窗口回调、添加按钮。

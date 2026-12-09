@@ -4,10 +4,6 @@
 #import <mach-o/loader.h>
 #import <mach-o/fat.h>
 
-#ifndef WT_APP_GROUP
-#define WT_APP_GROUP ""
-#endif
-
 static NSString *const WTAppGroupsEntitlement = @"com.apple.security.application-groups";
 NSString *const WTOriginalAppGroup = @"group.com.tencent.wetype";
 
@@ -202,24 +198,25 @@ NSArray<NSString *> *WTDeclaredAppGroups(NSURL *executable) {
     return signature ? WTGroupsFromSignature(signature) : nil;
 }
 
-static NSArray<NSString *> *WTCommonAppGroups(NSArray<NSString *> *main, NSArray<NSString *> *keyboard) {
-    NSSet *extensionGroups = [NSSet setWithArray:keyboard];
-    NSMutableArray<NSString *> *common = [NSMutableArray new];
-    for (NSString *group in main) {
-        if ([group hasPrefix:@"group.com.tencent."] && ![group isEqualToString:WTOriginalAppGroup]) continue;
-        if ([extensionGroups containsObject:group]) [common addObject:group];
+static BOOL WTPrimaryGroupCandidate(NSString *group) {
+    return ![group hasPrefix:@"group.com.tencent."] || [group isEqualToString:WTOriginalAppGroup];
+}
+
+NSString *WTSelectAppGroup(NSArray<NSArray<NSString *> *> *targetGroups, NSString *hostConfiguredGroup) {
+    NSArray<NSString *> *hostGroups = targetGroups.firstObject;
+    if (!hostGroups.count) return nil;
+    NSMutableSet<NSString *> *common = [NSMutableSet setWithArray:hostGroups];
+    for (NSArray<NSString *> *groups in targetGroups) {
+        [common intersectSet:[NSSet setWithArray:groups]];
+        if (!common.count) return nil;
     }
-    return common;
-}
-
-static NSString *WTSelectCommonAppGroup(NSArray<NSString *> *common, NSString *preferred) {
-    if (preferred.length && [common containsObject:preferred]) return preferred;
-    if ([common containsObject:WTOriginalAppGroup]) return WTOriginalAppGroup;
-    return common.count == 1 ? common.firstObject : nil;
-}
-
-NSString *WTSelectAppGroup(NSArray<NSString *> *main, NSArray<NSString *> *keyboard, NSString *preferred) {
-    return main && keyboard ? WTSelectCommonAppGroup(WTCommonAppGroups(main, keyboard), preferred) : nil;
+    if ([hostConfiguredGroup isKindOfClass:NSString.class] && WTPrimaryGroupCandidate(hostConfiguredGroup) &&
+        [common containsObject:hostConfiguredGroup])
+        return hostConfiguredGroup;
+    for (NSString *group in hostGroups) {
+        if (WTPrimaryGroupCandidate(group) && [common containsObject:group]) return group;
+    }
+    return nil;
 }
 
 static NSString *WTGroupDiscoveryStatus;
@@ -230,25 +227,37 @@ NSString *WTResolvedAppGroup(void) {
     dispatch_once(&once, ^{
         NSBundle *running = NSBundle.mainBundle;
         NSURL *bundle = running.bundleURL;
-        const BOOL keyboardProcess = [bundle.pathExtension isEqual:@"appex"];
-        NSURL *plugins = keyboardProcess ? [bundle URLByDeletingLastPathComponent] : [bundle URLByAppendingPathComponent:@"PlugIns"];
-        NSURL *hostURL = keyboardProcess ? [plugins URLByDeletingLastPathComponent] : bundle;
+        const BOOL extensionProcess = [bundle.pathExtension isEqual:@"appex"];
+        NSURL *plugins = extensionProcess ? [bundle URLByDeletingLastPathComponent] : [bundle URLByAppendingPathComponent:@"PlugIns" isDirectory:YES];
+        NSURL *hostURL = extensionProcess ? [plugins URLByDeletingLastPathComponent] : bundle;
         if (![hostURL.pathExtension isEqual:@"app"] || ![plugins.lastPathComponent isEqual:@"PlugIns"]) {
             WTGroupDiscoveryStatus = @"unsupported_bundle_layout";
             return;
         }
-        NSBundle *host = keyboardProcess ? [NSBundle bundleWithURL:hostURL] : running;
-        NSBundle *keyboard = keyboardProcess ? running : [NSBundle bundleWithURL:[plugins URLByAppendingPathComponent:@"wxkb_plugin.appex"]];
+        NSBundle *host = extensionProcess ? [NSBundle bundleWithURL:hostURL] : running;
         NSArray *main = WTDeclaredAppGroups(host.executableURL);
-        NSArray *extension = WTDeclaredAppGroups(keyboard.executableURL);
-        if (!main || !extension) {
+        NSArray<NSURL *> *entries = [NSFileManager.defaultManager contentsOfDirectoryAtURL:plugins
+            includingPropertiesForKeys:nil options:0 error:NULL];
+        if (!main || !entries) {
             WTGroupDiscoveryStatus = @"signed_groups_unreadable";
             return;
         }
-        NSArray<NSString *> *common = WTCommonAppGroups(main, extension);
-        resolved = WTSelectCommonAppGroup(common, [NSString stringWithUTF8String:WT_APP_GROUP]);
-        if (resolved) WTGroupDiscoveryStatus = @"shared_signed_group";
-        else WTGroupDiscoveryStatus = common.count ? @"ambiguous_signed_groups" : @"no_common_signed_group";
+        NSMutableArray<NSArray<NSString *> *> *targets = [NSMutableArray arrayWithObject:main];
+        for (NSURL *entry in entries) {
+            if (![entry.pathExtension isEqual:@"appex"]) continue;
+            NSArray *groups = WTDeclaredAppGroups([NSBundle bundleWithURL:entry].executableURL);
+            if (!groups) {
+                WTGroupDiscoveryStatus = [@"signed_groups_unreadable:" stringByAppendingString:entry.lastPathComponent];
+                return;
+            }
+            [targets addObject:groups];
+        }
+        if (targets.count < 2) {
+            WTGroupDiscoveryStatus = @"no_app_extensions";
+            return;
+        }
+        resolved = WTSelectAppGroup(targets, host.infoDictionary[@"WXKBAppGroupIdentifier"]);
+        WTGroupDiscoveryStatus = resolved ? @"shared_signed_group" : @"no_common_signed_group";
     });
     return resolved;
 }
