@@ -1,5 +1,6 @@
 #import "WTTheme.h"
 #import "WTAppGroupResolver.h"
+#import "WTTarget.h"
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <math.h>
@@ -8,7 +9,7 @@
 #import <objc/runtime.h>
 #import <uuid/uuid.h>
 
-NSString *const WTVersion = @"0.3.5";
+NSString *const WTVersion = @"0.3.6";
 NSString *const WTEnabled = @"enabled";
 NSString *const WTPalette = @"palette";
 NSString *const WTRadius = @"radius";
@@ -357,26 +358,41 @@ static NSString *WTExecutableUUID(void) {
     return nil;
 }
 
+static int WTExecutableTarget(NSString *identifier) {
+    if ([identifier isEqualToString:@"62ec1123-d4e8-3bb1-8492-d6401f7cb849"]) return WT_TARGET_APP;
+    if ([identifier isEqualToString:@"ad7af39b-5998-3eb3-895e-0cc0d79fa87e"]) return WT_TARGET_KEYBOARD;
+    if ([identifier isEqualToString:@"8f2ecea4-0504-3b85-a39e-b36d8c28d3f5"]) return WT_TARGET_SHARE;
+    if ([identifier isEqualToString:@"e6f4c836-4647-34ae-990a-9571597fa862"]) return WT_TARGET_ACTION;
+    if ([identifier isEqualToString:@"3b90ef0a-6eb0-3f8f-9bb9-c865b9dcd90e"]) return WT_TARGET_WIDGET;
+    if ([identifier isEqualToString:@"7bc8a189-aad3-3277-bb9a-7bad2e94ddac"]) return WT_TARGET_VOICE_WIDGET;
+    return -1;
+}
+
 __attribute__((constructor))
 static void WTInitialize(void) {
     @autoreleasepool {
         NSString *identifier = WTExecutableUUID();
-        BOOL host = [identifier isEqualToString:@"62ec1123-d4e8-3bb1-8492-d6401f7cb849"];
-        BOOL keyboard = [identifier isEqualToString:@"ad7af39b-5998-3eb3-895e-0cc0d79fa87e"];
-        BOOL transfer = [identifier isEqualToString:@"e6f4c836-4647-34ae-990a-9571597fa862"] ||
-                        [identifier isEqualToString:@"8f2ecea4-0504-3b85-a39e-b36d8c28d3f5"];
-        BOOL widget = [identifier isEqualToString:@"7bc8a189-aad3-3277-bb9a-7bad2e94ddac"] ||
-                      [identifier isEqualToString:@"3b90ef0a-6eb0-3f8f-9bb9-c865b9dcd90e"];
-        if (!host && !keyboard && !transfer && !widget) {
+        int target = WTExecutableTarget(identifier);
+        if (target < 0) {
             NSLog(@"[WeTypeTheme %@] unsupported executable UUID: %@", WTVersion, identifier ?: @"unavailable");
             return;
         }
+#if WT_TARGET != WT_TARGET_UNIVERSAL
+        if (target != WT_TARGET) return;
+#endif
 
+        BOOL host = target == WT_TARGET_APP;
+        BOOL keyboard = target == WT_TARGET_KEYBOARD;
+        BOOL transfer = target == WT_TARGET_SHARE || target == WT_TARGET_ACTION;
         BOOL installed = WTInstallAppGroupCompatibility(host || transfer);
         if (host || keyboard) WTStartDiagnostics(keyboard);
         WTLog(@"%@ shared group=%@ selection=%@ native adapter=%d", NSBundle.mainBundle.executableURL.lastPathComponent,
               WTResolvedAppGroup() ?: @"none", WTAppGroupResolutionStatus(), installed);
+#if WT_BUILD_APP
         if (host) WTInstallAppEntry();
+#endif
+#if WT_BUILD_KEYBOARD
         if (keyboard) WTInstallKeyboardTheme();
+#endif
     }
 }

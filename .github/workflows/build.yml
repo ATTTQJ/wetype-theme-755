@@ -20,11 +20,11 @@ jobs:
           "$test_dir/test-app-groups"
       - name: Build for iPhone
         run: bash scripts/build.sh
-      - name: Upload theme dylib
+      - name: Upload theme dylibs
         uses: actions/upload-artifact@v4
         with:
           name: WeTypeTheme-4.0.2-755-arm64
           path: |
-            dist/WeTypeTheme.dylib
+            dist/WeTypeTheme*.dylib
             dist/SHA256.txt
           if-no-files-found: error

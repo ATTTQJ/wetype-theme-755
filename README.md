@@ -1,14 +1,25 @@
-# 微信输入法主题插件 0.3.5
+# 微信输入法主题插件 0.3.6
 
 目标版本为微信输入法 4.0.2，构建号 755。主程序和键盘扩展使用同一个主题库。设置从主程序写入两端共同签名的 App Group，键盘每次出现时读取。
 
 ## 脱壳原包与共享容器
 
-用脱壳原包作为签名工具的输入。主程序和 `PlugIns` 下的全部扩展需要获准声明同一个 App Group。微信输入法 4.0.2 的五个扩展是键盘、分享、操作、小组件和语音活动。每个需要适配原生请求的进程都要加载同一份 dylib。可以直接从脱壳原包开始，无需先替换包内组名。
+用脱壳原包作为签名工具的输入。主程序和 `PlugIns` 下的全部扩展需要获准声明同一个 App Group。微信输入法 4.0.2 的五个扩展是键盘、分享、操作、小组件和语音活动。每个需要适配原生请求的进程都要加载插件。可以直接从脱壳原包开始，无需先替换包内组名。
 
 插件从主程序签名开始选组，所有进程读取同一份主程序和扩展签名。主程序的 `WXKBAppGroupIdentifier` 如有配置且也在所有扩展签名中，就使用该组；否则按主程序签名里的顺序选第一个共同组。主共享目录、主题设置和主程序、分享、操作扩展的包内传送目录，都通过系统容器接口使用所选组。共享容器仍由 iOS 授权。
 
 签名团队变更可以继续使用同一份插件，建议签名配置只声明此包需要的共同组。旧组的主题和资源可以通过「配置备份与恢复」迁移。诊断日志显示选中的组、容器状态和原生容器请求成功的记录。包外其他应用的共享功能取决于对应应用自身的签名权限。
+
+签名工具每个 dylib 只能选一个注入目标时，使用下表的独立构建。每个文件有自己的动态库标识，并且只会在对应进程初始化。同一个进程只选一种构建。
+
+| 文件 | 加载目标 |
+| --- | --- |
+| `WeTypeTheme-App.dylib` | 主程序 `wxkb` |
+| `WeTypeTheme-Keyboard.dylib` | 键盘 `wxkb_plugin.appex` |
+| `WeTypeTheme-Share.dylib` | 分享 `WXKBShareExtension.appex` |
+| `WeTypeTheme-Action.dylib` | 操作 `WXKBActionExtension.appex` |
+| `WeTypeTheme-Widget.dylib` | 小组件 `widgetExtension.appex` |
+| `WeTypeTheme-VoiceWidget.dylib` | 语音活动 `WBVoiceInputWidgetExtension.appex` |
 
 ## 应用内设置
 
@@ -36,7 +47,7 @@
 
 将本目录作为 GitHub 仓库根目录，在 **Actions → Build WeType Theme → Run workflow** 中直接构建。工作流在 GitHub 的 macOS runner 使用 iPhoneOS SDK 编译 arm64 dylib，构建无需提供组名。
 
-Artifacts 中的 `WeTypeTheme-4.0.2-755-arm64` 包含 `WeTypeTheme.dylib` 和 `SHA256.txt`。签名和打包在本机进行，使用主程序与键盘扩展各自匹配的描述文件。
+Artifacts 中的 `WeTypeTheme-4.0.2-755-arm64` 包含通用版、各目标独立版和 `SHA256.txt`。签名和打包在本机进行，使用主程序与扩展各自匹配的描述文件。
 
 ## 验收
 
@@ -44,4 +55,4 @@ Artifacts 中的 `WeTypeTheme-4.0.2-755-arm64` 包含 `WeTypeTheme.dylib` 和 `S
 - 同一库由主程序和 `wxkb_plugin.appex` 使用后，能从主界面打开「键盘外观」。关闭再打开设置页仍保留所选项目。
 - 打开候选栏，键入拼音并点选首项和其他候选字，确认文字进入试打框。放大字号后检查选中框、滑动与展开。切出键盘再切回，检查 26 键和九宫格的圆角与间距、深浅色、删除按下态、大小写三态、表情和中英切换，最后检查语音录制、剪贴板和设置关闭后的恢复。
 - 如果设置页提示共享容器不可用，查看诊断里的 `no_common_signed_group`、`signed_groups_unreadable` 或 `shared_group_unavailable`，分别核对共同签名组、可读性和系统容器访问状态。真机分别验证冷启动、键盘设置同步、分享和操作扩展、小组件。
-- 入口未显示时，在 iOS 控制台按 `WeTypeTheme 0.3.5` 筛选，确认有 `loaded in wxkb`、`window observers installed` 和 `settings entry attached`。这些消息分别对应识别主程序、注册窗口回调、添加按钮。
+- 入口未显示时，在 iOS 控制台按 `WeTypeTheme 0.3.6` 筛选，确认有 `loaded in wxkb`、`window observers installed` 和 `settings entry attached`。这些消息分别对应识别主程序、注册窗口回调、添加按钮。

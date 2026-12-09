@@ -1,5 +1,6 @@
 #import "WTTheme.h"
 #import "WTAppGroupResolver.h"
+#import "WTTarget.h"
 #import <notify.h>
 #import <os/log.h>
 #import <unistd.h>
@@ -81,6 +82,7 @@ void WTLog(NSString *format, ...) {
     });
 }
 
+#if WT_BUILD_APP
 static NSString *WTLogContents(BOOL keyboard) {
     NSURL *url = WTLogURL(keyboard);
     if (!url) return @"共享容器不可用。";
@@ -182,3 +184,4 @@ void WTReadDiagnosticReport(void (^completion)(NSString *report)) {
 UIViewController *WTDiagnosticsController(void) {
     return [WTDiagnosticsViewController new];
 }
+#endif
