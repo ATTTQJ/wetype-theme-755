@@ -193,11 +193,11 @@ static NSArray<NSString *> *WTGroupsFromSignature(NSData *signature) {
 }
 
 NSArray<NSString *> *WTDeclaredAppGroups(NSURL *executable) {
-    NSNumber *size = nil;
-    if (![executable getResourceValue:&size forKey:NSURLFileSizeKey error:NULL]) return nil;
+    if (!executable) return nil;
     NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:executable error:NULL];
     if (!handle) return nil;
-    NSData *signature = WTReadGroupSignature(handle, size.unsignedLongLongValue);
+    unsigned long long size = 0;
+    NSData *signature = [handle seekToEndReturningOffset:&size error:NULL] ? WTReadGroupSignature(handle, size) : nil;
     [handle closeAndReturnError:NULL];
     return signature ? WTGroupsFromSignature(signature) : nil;
 }

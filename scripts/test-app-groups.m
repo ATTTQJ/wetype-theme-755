@@ -88,7 +88,9 @@ int main(void) {
         Require([WTDeclaredAppGroups(file) isEqual:@[extra]], @"read XML-only entitlements");
         for (NSNumber *modern in @[@NO, @YES]) {
             Require([SignedExecutable(xml, DERGroups(modern.boolValue)) writeToURL:file atomically:YES], @"write DER fixture");
-            Require([WTDeclaredAppGroups(file) isEqual:@[group]], @"read either DER format in preference to XML");
+            NSArray *readGroups = WTDeclaredAppGroups(file);
+            Require([readGroups isEqual:@[group]], [NSString stringWithFormat:@"read %@ DER before XML, got %@",
+                modern.boolValue ? @"modern" : @"legacy", readGroups]);
         }
         NSData *der = DERGroups(YES);
         Require([SignedExecutable(xml, [der subdataWithRange:NSMakeRange(0, der.length - 1)])
