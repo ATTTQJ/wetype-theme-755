@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       app_group:
-        description: App Group authorized for both the app and keyboard
-        required: true
+        description: Optional preferred App Group if both targets authorize it
+        required: false
         type: string
 
 permissions:
@@ -17,6 +17,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Test App Group resolution
+        run: |
+          test_dir=$(mktemp -d)
+          xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -framework Foundation \
+            Sources/WTAppGroupResolver.m scripts/test-app-groups.m -o "$test_dir/test-app-groups"
+          "$test_dir/test-app-groups"
       - name: Build for iPhone
         env:
           WETYPE_APP_GROUP: ${{ inputs.app_group }}

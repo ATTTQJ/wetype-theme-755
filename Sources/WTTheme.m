@@ -1,4 +1,5 @@
 #import "WTTheme.h"
+#import "WTAppGroupResolver.h"
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <math.h>
@@ -7,11 +8,7 @@
 #import <objc/runtime.h>
 #import <uuid/uuid.h>
 
-#ifndef WT_APP_GROUP
-#define WT_APP_GROUP ""
-#endif
-
-NSString *const WTVersion = @"0.3.3";
+NSString *const WTVersion = @"0.3.4";
 NSString *const WTEnabled = @"enabled";
 NSString *const WTPalette = @"palette";
 NSString *const WTRadius = @"radius";
@@ -32,14 +29,21 @@ NSString *const WTToolbarBackgroundVisible = @"toolbarBackgroundVisible";
 NSString *const WTSpaceKey = @"spaceStyle";
 NSString *const WTFontLibrary = @"fontLibrary";
 NSString *const WTAudioLibrary = @"audioLibrary";
-CFStringRef const WTReloadNotification = CFSTR("com.wetype-theme.appearance.reload." WT_APP_GROUP);
-CFStringRef const WTPreviewNotification = CFSTR("com.wetype-theme.preview.open." WT_APP_GROUP);
-
 NSString *const WTRevision = @"revision";
 NSString *const WTLiveApply = @"applyWhileVisible";
 
+NSString *WTReloadNotificationName(void) {
+    NSString *group = WTResolvedAppGroup();
+    return group ? [@"com.wetype-theme.appearance.reload." stringByAppendingString:group] : nil;
+}
+
+NSString *WTPreviewNotificationName(void) {
+    NSString *group = WTResolvedAppGroup();
+    return group ? [@"com.wetype-theme.preview.open." stringByAppendingString:group] : nil;
+}
+
 NSString *WTAcknowledgementName(NSString *revision) {
-    return [(__bridge NSString *)WTReloadNotification stringByAppendingFormat:@".applied.%@", revision];
+    return [WTReloadNotificationName() stringByAppendingFormat:@".applied.%@", revision];
 }
 
 NSDictionary *WTDefaults(void) {
@@ -48,9 +52,8 @@ NSDictionary *WTDefaults(void) {
 }
 
 NSURL *WTContainerURL(void) {
-    NSString *group = [NSString stringWithUTF8String:WT_APP_GROUP];
-    if (group.length == 0) return nil;
-    return [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
+    NSString *group = WTResolvedAppGroup();
+    return group ? [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group] : nil;
 }
 
 NSURL *WTSettingsURL(void) {
@@ -58,7 +61,8 @@ NSURL *WTSettingsURL(void) {
 }
 
 uint32_t WTRequestReload(void) {
-    return notify_post([(__bridge NSString *)WTReloadNotification UTF8String]);
+    NSString *name = WTReloadNotificationName();
+    return name ? notify_post(name.UTF8String) : NOTIFY_STATUS_INVALID_NAME;
 }
 
 static NSURL *WTPreviewRequestURL(void) {
@@ -71,7 +75,7 @@ void WTRequestKeyboardPreview(void) {
     NSDictionary *request = @{@"time":@(NSProcessInfo.processInfo.systemUptime), @"id":NSUUID.UUID.UUIDString,
                               @"host":NSBundle.mainBundle.bundleIdentifier ?: @""};
     if ([request writeToURL:url atomically:YES])
-        notify_post([(__bridge NSString *)WTPreviewNotification UTF8String]);
+        notify_post(WTPreviewNotificationName().UTF8String);
 }
 
 BOOL WTConsumePreviewRequest(NSString *hostBundleID) {
@@ -100,7 +104,7 @@ NSDictionary *WTReadSettings(void) {
 NSDictionary *WTReadSettingsWithStatus(NSString **status) {
     NSURL *url = WTSettingsURL();
     if (!url) {
-        if (status) *status = @"no_app_group";
+        if (status) *status = WTResolvedAppGroup() ? @"shared_group_unavailable" : WTAppGroupResolutionStatus();
         return WTDefaults();
     }
     NSError *error = nil;
@@ -359,9 +363,11 @@ static void WTInitialize(void) {
         NSString *identifier = WTExecutableUUID();
         if ([identifier isEqualToString:@"62ec1123-d4e8-3bb1-8492-d6401f7cb849"]) {
             WTStartDiagnostics(NO);
+            WTLog(@"native shared group adapter installed=%d", WTInstallAppGroupCompatibility());
             WTInstallAppEntry();
         } else if ([identifier isEqualToString:@"ad7af39b-5998-3eb3-895e-0cc0d79fa87e"]) {
             WTStartDiagnostics(YES);
+            WTLog(@"native shared group adapter installed=%d", WTInstallAppGroupCompatibility());
             WTInstallKeyboardTheme();
         } else {
             NSLog(@"[WeTypeTheme %@] unsupported executable UUID: %@", WTVersion, identifier ?: @"unavailable");

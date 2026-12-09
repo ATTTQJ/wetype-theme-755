@@ -1,4 +1,5 @@
 #import "WTTheme.h"
+#import "WTAppGroupResolver.h"
 #import <notify.h>
 #import <os/log.h>
 #import <unistd.h>
@@ -15,21 +16,23 @@ static NSURL *WTLogURL(BOOL keyboard) {
 }
 
 static NSString *WTLogUnavailableNotification(void) {
-    return [(__bridge NSString *)WTReloadNotification stringByAppendingString:@".diagnostic-write-failed"];
+    return [WTReloadNotificationName() stringByAppendingString:@".diagnostic-write-failed"];
 }
 
 void WTStartDiagnostics(BOOL keyboard) {
     WTLogKeyboard = keyboard;
     WTLogQueue = dispatch_queue_create("com.wetype-theme.diagnostics", DISPATCH_QUEUE_SERIAL);
-    if (!keyboard) {
+    NSString *unavailable = WTLogUnavailableNotification();
+    if (!keyboard && unavailable) {
         static int token;
-        uint32_t status = notify_register_dispatch(WTLogUnavailableNotification().UTF8String,
+        uint32_t status = notify_register_dispatch(unavailable.UTF8String,
             &token, dispatch_get_main_queue(), ^(__unused int deliveredToken) {
                 WTLog(@"keyboard reported shared diagnostic log unavailable; see device Console");
             });
         if (status != NOTIFY_STATUS_OK) WTLog(@"diagnostic observer status=%u", status);
     }
-    WTLog(@"loaded in %@ group=%d", keyboard ? @"wxkb_plugin" : @"wxkb", WTStoreAvailable());
+    WTLog(@"loaded in %@ group=%@ selection=%@ container=%d", keyboard ? @"wxkb_plugin" : @"wxkb",
+          WTResolvedAppGroup() ?: @"none", WTAppGroupResolutionStatus(), WTStoreAvailable());
 }
 
 void WTLog(NSString *format, ...) {
@@ -71,7 +74,8 @@ void WTLog(NSString *format, ...) {
             reported = YES;
             os_log_error(OS_LOG_DEFAULT, "[WeTypeTheme] shared log unavailable %{public}@:%ld",
                          error.domain ?: @"no_app_group", (long)error.code);
-            notify_post(WTLogUnavailableNotification().UTF8String);
+            NSString *name = WTLogUnavailableNotification();
+            if (name) notify_post(name.UTF8String);
         }
         if (stored) reported = NO;
     });
@@ -92,8 +96,8 @@ void WTReadDiagnosticReport(void (^completion)(NSString *report)) {
         NSString *status = nil;
         NSDictionary *settings = WTReadSettingsWithStatus(&status);
         NSString *report = [NSString stringWithFormat:
-            @"WeTypeTheme %@ · iOS %@\n设置读取 %@ · revision %@ · 启用 %@ · 圆角 %@ · 间距 %@\n\n主程序 wxkb\n%@\n\n键盘扩展 wxkb_plugin\n%@",
-            WTVersion, systemVersion, status, settings[WTRevision] ?: @"无",
+            @"WeTypeTheme %@ · iOS %@\nApp Group %@ · %@\n设置读取 %@ · revision %@ · 启用 %@ · 圆角 %@ · 间距 %@\n\n主程序 wxkb\n%@\n\n键盘扩展 wxkb_plugin\n%@",
+            WTVersion, systemVersion, WTResolvedAppGroup() ?: @"无", WTAppGroupResolutionStatus(), status, settings[WTRevision] ?: @"无",
             settings[WTEnabled], settings[WTRadius], settings[WTGap], WTLogContents(NO), WTLogContents(YES)];
         dispatch_async(dispatch_get_main_queue(), ^{ completion(report); });
     });

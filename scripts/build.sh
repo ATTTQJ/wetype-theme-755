@@ -3,8 +3,8 @@ set -euo pipefail
 
 cd "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 group="${WETYPE_APP_GROUP:-}"
-if [[ ! "$group" =~ ^group\.[A-Za-z0-9.-]+$ || "$group" == group.com.tencent.* ]]; then
-  echo "Provide the signing team's App Group in WETYPE_APP_GROUP." >&2
+if [[ -n "$group" && ( ! "$group" =~ ^group\.[A-Za-z0-9._-]+$ || "$group" == group.com.tencent.* || ${#group} -gt 180 ) ]]; then
+  echo "WETYPE_APP_GROUP must be empty or a valid App Group from the signing team." >&2
   exit 2
 fi
 

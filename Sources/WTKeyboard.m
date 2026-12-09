@@ -1431,7 +1431,8 @@ static void WTReloadKeyboard(NSString *trigger, BOOL liveOnly) {
             WTLastAppliedKeyCount = keys;
         }
     }
-    uint32_t acknowledgement = keys && revision ? notify_post(WTAcknowledgementName(revision).UTF8String) : 0;
+    NSString *confirmation = keys && revision ? WTAcknowledgementName(revision) : nil;
+    uint32_t acknowledgement = confirmation ? notify_post(confirmation.UTF8String) : 0;
     if (!reused || acknowledgement != NOTIFY_STATUS_OK) {
         WTLog(@"%@ read=%@ visible=1 full_access=%d keys=%lu enabled=%d radius=%@ gap=%@ revision=%@ ack=%@",
               trigger, readStatus, fullAccess, (unsigned long)keys, WTOn(), snapshot[WTRadius],
@@ -1613,15 +1614,18 @@ void WTInstallKeyboardTheme(void) {
         NSSelectorFromString(@"setAnimatingBottomPanel:"), (IMP)WTBottomPanelAnimating, 'v', 3);
     WTInstallClickSound();
     static int reloadToken;
-    NSString *notification = (__bridge NSString *)WTReloadNotification;
-    uint32_t status = notify_register_dispatch(notification.UTF8String, &reloadToken, dispatch_get_main_queue(),
-        ^(__unused int token) { WTReloadKeyboard(@"notification", YES); });
-    int previewToken = NOTIFY_TOKEN_INVALID;
-    notify_register_dispatch([(__bridge NSString *)WTPreviewNotification UTF8String], &previewToken,
-        dispatch_get_main_queue(), ^(__unused int token) {
-            WTPreviewResetPending = YES;
-            WTClosePreviewPanels(WTInputRoot);
-        });
+    NSString *notification = WTReloadNotificationName();
+    uint32_t status = NOTIFY_STATUS_INVALID_NAME;
+    if (notification) {
+        status = notify_register_dispatch(notification.UTF8String, &reloadToken, dispatch_get_main_queue(),
+            ^(__unused int token) { WTReloadKeyboard(@"notification", YES); });
+        static int previewToken;
+        notify_register_dispatch(WTPreviewNotificationName().UTF8String, &previewToken,
+            dispatch_get_main_queue(), ^(__unused int token) {
+                WTPreviewResetPending = YES;
+                WTClosePreviewPanels(WTInputRoot);
+            });
+    }
     WTLog(@"hooks appear=%d/%d disappear=%d layout=%d key=%d fill=%d edge=%d font=%d/%d icon=%d return=%d toolbar=%d/%d logo=%d candidate=%d/%d/%d notify=%u",
           WTOriginalKeyboardAppear != NULL, WTOriginalDidAppear != NULL, WTOriginalDidDisappear != NULL,
           WTOriginalInputLayout != NULL, WTOriginalKeyLayout != NULL, WTOriginalBackground != NULL,

@@ -17,8 +17,8 @@ FOUNDATION_EXPORT NSString *const WTReturnText;
 typedef NS_ENUM(NSInteger, WTReturnStyle) {
     WTReturnOriginal, WTReturnCustomText, WTReturnCustomImage
 };
-FOUNDATION_EXPORT CFStringRef const WTReloadNotification;
-FOUNDATION_EXPORT CFStringRef const WTPreviewNotification;
+FOUNDATION_EXPORT NSString *WTReloadNotificationName(void);
+FOUNDATION_EXPORT NSString *WTPreviewNotificationName(void);
 FOUNDATION_EXPORT void WTRequestKeyboardPreview(void);
 FOUNDATION_EXPORT BOOL WTConsumePreviewRequest(NSString *hostBundleID);
 

@@ -357,10 +357,12 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 }
 
 - (void)watchRevision:(NSString *)revision {
+    NSString *name = WTAcknowledgementName(revision);
+    if (!name) return;
     self.waitingRevision = revision;
     __weak WTSettingsController *weakSelf = self;
     int token = NOTIFY_TOKEN_INVALID;
-    uint32_t result = notify_register_dispatch(WTAcknowledgementName(revision).UTF8String, &token,
+    uint32_t result = notify_register_dispatch(name.UTF8String, &token,
         dispatch_get_main_queue(), ^(__unused int deliveredToken) {
             WTSettingsController *owner = weakSelf;
             if (![owner.waitingRevision isEqual:revision]) return;
