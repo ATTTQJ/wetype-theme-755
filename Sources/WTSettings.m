@@ -1,4 +1,5 @@
 #import "WTTheme.h"
+#import "WTKeyLayout.h"
 #import <math.h>
 #import <notify.h>
 #import <objc/runtime.h>
@@ -9,8 +10,13 @@
 @property(nonatomic, strong) UIView *previousTitleView;
 @property(nonatomic) UIEdgeInsets restingInsets;
 @property(nonatomic, weak) UIViewController *previewPage;
+@property(nonatomic, strong) NSTimer *layoutSessionTimer;
 - (BOOL)showKeyboardPreview;
 - (void)hideKeyboardPreview;
+- (void)openLayoutEditor;
+@end
+
+@interface WTKeyLayoutPage : UIViewController
 @end
 
 @implementation WTSettingsNavigationController
@@ -87,7 +93,21 @@
     return NO;
 }
 
+- (void)openLayoutEditor {
+    NSString *bundle = NSBundle.mainBundle.bundleIdentifier;
+    if (![self showKeyboardPreview] || !WTKeyLayoutSetEditing(YES, bundle)) return;
+    [self.layoutSessionTimer invalidate];
+    self.layoutSessionTimer = [NSTimer scheduledTimerWithTimeInterval:10 repeats:YES block:^(NSTimer *timer) {
+        if (!WTKeyLayoutSetEditing(YES, bundle)) [timer invalidate];
+    }];
+}
+
 - (void)hideKeyboardPreview {
+    if (self.layoutSessionTimer) {
+        [self.layoutSessionTimer invalidate];
+        self.layoutSessionTimer = nil;
+        WTKeyLayoutSetEditing(NO, NSBundle.mainBundle.bundleIdentifier);
+    }
     UINavigationItem *item = self.previewItem;
     if (!item) return;
     self.previewItem = nil;
@@ -140,6 +160,41 @@
 
 @end
 
+@implementation WTKeyLayoutPage
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"按键布局";
+    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    UIButton *open = [UIButton buttonWithType:UIButtonTypeSystem];
+    [open setTitle:@"打开真键盘布局编辑器" forState:UIControlStateNormal];
+    [open addTarget:self action:@selector(openEditor) forControlEvents:UIControlEventTouchUpInside];
+    UILabel *instructions = [UILabel new];
+    instructions.numberOfLines = 0;
+    instructions.text = @"切到微信键盘后，点选键帽或拖动它。可以在键区下方改尺寸、换位和重置，切换到试打后验证新布局。";
+    instructions.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    instructions.adjustsFontForContentSizeCategory = YES;
+    instructions.textColor = UIColor.secondaryLabelColor;
+    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[instructions, open]];
+    content.axis = UILayoutConstraintAxisVertical;
+    content.spacing = 12;
+    content.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:content];
+    UILayoutGuide *margins = self.view.layoutMarginsGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [content.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+        [content.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
+        [content.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:16],
+        [open.heightAnchor constraintGreaterThanOrEqualToConstant:44]
+    ]];
+}
+
+- (void)openEditor {
+    [(WTSettingsNavigationController *)self.navigationController openLayoutEditor];
+}
+
+@end
+
 typedef NS_ENUM(NSInteger, WTSettingsSection) {
     WTSettingsSectionTheme,
     WTSettingsSectionKeys,
@@ -179,6 +234,12 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
                                                      target:self action:@selector(close)];
 }
 
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    NSDictionary *storedLayouts = WTReadSettings()[WTKeyLayouts];
+    if (!self.shapeSaveTimer && storedLayouts) self.values[WTKeyLayouts] = storedLayouts;
+}
+
 - (void)dealloc {
     if (_acknowledgementToken != NOTIFY_TOKEN_INVALID) notify_cancel(_acknowledgementToken);
 }
@@ -200,7 +261,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return WTSettingsSectionCount; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@4, @9, @2, @1, @5, @2][section] integerValue];
+    return [@[@4, @10, @2, @1, @5, @2][section] integerValue];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -292,7 +353,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
         ]];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
     } else if (path.section == WTSettingsSectionKeys) {
-        cell.textLabel.text = @[@"键盘字体", @"键帽字号", @"回车键", @"图标预设", @"键帽图标", @"功能键配色", @"空格键内容"][path.row - 2];
+        cell.textLabel.text = @[@"键盘字体", @"键帽字号", @"回车键", @"图标预设", @"键帽图标", @"功能键配色", @"空格键内容", @"按键布局"][path.row - 2];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         if (path.row == 2) cell.detailTextLabel.text = self.values[WTFontAsset][@"name"] ?:
             [self optionsForKey:WTFont][[self.values[WTFont] integerValue]];
@@ -535,6 +596,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
             case 6: detail = WTDetailsController(@"keys", self.values, save); break;
             case 7: detail = WTElementSettingsController(@"keys", self.values, save); break;
             case 8: detail = WTContentSettingsController(@"space", self.values, save); break;
+            case 9: detail = [WTKeyLayoutPage new]; break;
         }
     } else if (path.section == WTSettingsSectionBars) {
         detail = WTElementSettingsController(path.row == 0 ? @"toolbar" : @"candidate", self.values, save);

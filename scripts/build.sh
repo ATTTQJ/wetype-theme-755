@@ -5,11 +5,11 @@ cd "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
 mkdir -p dist
 
-common=(Sources/WTTheme.m Sources/WTAppGroupCompatibility.m Sources/WTAppGroupResolver.m Sources/WTDiagnostics.m)
+common=(Sources/WTTheme.m Sources/WTAppGroupCompatibility.m Sources/WTAppGroupResolver.m Sources/WTDiagnostics.m Sources/WTKeyLayout.m)
 appearance=(Sources/WTAppearanceDefaults.m Sources/WTAssets.m Sources/WTSound.m)
 app=(Sources/WTAssetSettings.m Sources/WTBackup.m Sources/WTColorSettings.m Sources/WTContentSettings.m
      Sources/WTDetails.m Sources/WTElementSettings.m Sources/WTSettings.m)
-keyboard=(Sources/WTKeyboard.m)
+keyboard=(Sources/WTKeyboard.m Sources/WTKeyLayoutEditor.m)
 
 build_theme() {
   local name="$1" target="$2"

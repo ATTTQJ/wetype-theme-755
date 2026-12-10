@@ -1,4 +1,5 @@
 #import "WTTheme.h"
+#import "WTKeyLayout.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -35,6 +36,7 @@ static void (*WTOriginalDidAppear)(id, SEL, BOOL);
 static void WTObserveVisibleSettings(void);
 static void WTReloadKeyboard(NSString *trigger, BOOL liveOnly);
 static BOOL WTPreviewResetPending;
+static BOOL WTLayoutEditing;
 static id (*WTOriginalBackground)(id, SEL);
 static id (*WTOriginalForeground)(id, SEL);
 static CGFloat (*WTOriginalItemRadius)(id, SEL);
@@ -1181,6 +1183,7 @@ static void WTInputLayout(UIView *view, SEL selector) {
     }
     WTToolbarButton(WTObject(view, NSSelectorFromString(@"logoButton")), @"brand");
     WTUpdatePanelColor(view);
+    WTUpdateKeyLayoutEditor(WTKeyboardController, view, WTCurrent, WTLayoutEditing);
     if (WTPreviewResetPending && view.window) {
         __weak UIView *input = view;
         dispatch_async(dispatch_get_main_queue(), ^{ WTClosePreviewPanels(input); });
@@ -1397,6 +1400,13 @@ static UIView *WTVisibleKeyboardRoot(void) {
     return controllerView.window ? controllerView : (WTInputRoot.window ? WTInputRoot : nil);
 }
 
+static void WTUpdateLayoutSession(void) {
+    id context = WTObject(WTKeyboardController, NSSelectorFromString(@"inputViewContext"));
+    id host = WTObject(context, NSSelectorFromString(@"hostBundleID"));
+    WTLayoutEditing = [host isKindOfClass:NSString.class] && WTKeyLayoutIsEditing(host);
+    WTUpdateKeyLayoutEditor(WTKeyboardController, WTInputRoot, WTCurrent, WTLayoutEditing);
+}
+
 static void WTReloadKeyboard(NSString *trigger, BOOL liveOnly) {
     NSString *readStatus = nil;
     NSDictionary *snapshot = WTReadSettingsWithStatus(&readStatus);
@@ -1409,6 +1419,7 @@ static void WTReloadKeyboard(NSString *trigger, BOOL liveOnly) {
     }
 
     WTCurrent = snapshot;
+    WTUpdateKeyLayoutEditor(WTKeyboardController, WTInputRoot, snapshot, WTLayoutEditing);
     UIView *root = WTVisibleKeyboardRoot();
     if (!root) {
         WTLog(@"%@ read=%@ revision=%@ keyboard_visible=0", trigger, readStatus, revision ?: @"none");
@@ -1482,6 +1493,7 @@ static void WTKeyboardDidAppear(id controller, SEL selector, BOOL animated) {
     WTKeyboardController = controller;
     WTLastAppliedRoot = nil;
     WTPreviewResetPending = YES;
+    WTUpdateLayoutSession();
     WTClosePreviewPanels(WTInputRoot);
     WTLog(@"keyboard appeared");
     WTObserveVisibleSettings();
@@ -1492,6 +1504,8 @@ static void WTKeyboardDidDisappear(id controller, SEL selector, BOOL animated) {
     WTOriginalDidDisappear(controller, selector, animated);
     if (WTKeyboardController != controller) return;
     WTStopObservingSettings();
+    WTLayoutEditing = NO;
+    WTCloseKeyLayoutEditor();
     WTPrepareClickSound(nil);
     WTLastAppliedRoot = nil;
     WTInputRoot = nil;
@@ -1499,6 +1513,7 @@ static void WTKeyboardDidDisappear(id controller, SEL selector, BOOL animated) {
 }
 
 void WTInstallKeyboardTheme(void) {
+    WTInstallKeyLayoutEditor();
     WTOriginalKeyboardAppear = (void (*)(id, SEL, BOOL))WTReplaceMethod(
         NSClassFromString(@"WBInputViewController"), @selector(viewWillAppear:),
         (IMP)WTKeyboardAppear, 'v', 3);
@@ -1625,6 +1640,12 @@ void WTInstallKeyboardTheme(void) {
                 WTPreviewResetPending = YES;
                 WTClosePreviewPanels(WTInputRoot);
             });
+    }
+    NSString *editNotification = WTKeyLayoutNotification();
+    if (editNotification) {
+        static int editorToken;
+        notify_register_dispatch(editNotification.UTF8String, &editorToken, dispatch_get_main_queue(),
+            ^(__unused int token) { WTUpdateLayoutSession(); });
     }
     WTLog(@"hooks appear=%d/%d disappear=%d layout=%d key=%d fill=%d edge=%d font=%d/%d icon=%d return=%d toolbar=%d/%d logo=%d candidate=%d/%d/%d notify=%u",
           WTOriginalKeyboardAppear != NULL, WTOriginalDidAppear != NULL, WTOriginalDidDisappear != NULL,
