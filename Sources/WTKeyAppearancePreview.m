@@ -282,13 +282,13 @@ static UIColor *WTPreviewColor(NSDictionary *settings, NSString *panel, NSString
     for (NSArray *mode in self.modes) {
         BOOL active = [mode[0] isEqual:self.panel];
         if (active) { title = mode[2]; resource = mode[1]; }
-        [actions addObject:[UIAction actionWithTitle:mode[2] image:nil identifier:nil
-            discoverabilityTitle:nil attributes:0 state:active ? UIMenuElementStateOn : UIMenuElementStateOff
-            handler:^(__unused UIAction *action) {
+        UIAction *item = [UIAction actionWithTitle:mode[2] image:nil identifier:nil handler:^(__unused UIAction *action) {
                 WTKeyAppearancePreviewPage *page = weakSelf;
                 page.panel = mode[0];
                 [page renderPanel];
-            }]];
+            }];
+        item.state = active ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [actions addObject:item];
     }
     self.modeButton.menu = [UIMenu menuWithChildren:actions];
     UIButtonConfiguration *configuration = self.modeButton.configuration;
