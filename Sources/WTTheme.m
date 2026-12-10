@@ -10,7 +10,7 @@
 #import <objc/runtime.h>
 #import <uuid/uuid.h>
 
-NSString *const WTVersion = @"0.3.9";
+NSString *const WTVersion = @"0.3.10";
 NSString *const WTEnabled = @"enabled";
 NSString *const WTPalette = @"palette";
 NSString *const WTRadius = @"radius";

@@ -1,4 +1,5 @@
 #import "WTTheme.h"
+#import "WTKeyLayout.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 @interface WTDetailController : UITableViewController
@@ -10,6 +11,18 @@
 @end
 
 @implementation WTDetailController
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    if (self.icons) return;
+    NSString *status = nil;
+    NSDictionary *stored = WTReadSettingsWithStatus(&status);
+    if (![status isEqual:@"ok"]) return;
+    NSMutableDictionary *settings = [self.values mutableCopy];
+    for (NSString *key in @[WTKeyLayouts, WTKeyReplacementText, WTLinkedKeyLayouts, WTKeyAppearance])
+        settings[key] = stored[key];
+    self.values = settings;
+}
 
 - (NSArray<NSArray<NSString *> *> *)colors {
     return @[@[@"background",@"键盘底色"], @[@"letter",@"字母键"], @[@"function",@"功能键"],
@@ -32,14 +45,14 @@
     return slots;
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.icons ? 1 : 2; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.icons ? 1 : 3; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return self.icons ? self.iconSlots.count : self.colors.count;
+    return self.icons ? self.iconSlots.count : section == 2 ? 1 : self.colors.count;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return self.icons ? nil : section == 0 ? @"浅色" : @"深色";
+    return self.icons || section == 2 ? nil : section == 0 ? @"浅色" : @"深色";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
@@ -69,6 +82,8 @@
         } else {
             cell.imageView.image = [UIImage systemImageNamed:slot[2]];
         }
+    } else if (path.section == 2) {
+        cell.textLabel.text = @"按键阴影";
     } else {
         NSArray *role = self.colors[path.row];
         cell.textLabel.text = role[1];
@@ -100,6 +115,10 @@
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
     [tableView deselectRowAtIndexPath:path animated:YES];
+    if (!self.icons && path.section == 2) {
+        [self.navigationController pushViewController:WTKeyShadowPicker() animated:YES];
+        return;
+    }
     UITableViewCell *source = [tableView cellForRowAtIndexPath:path];
     if (self.icons) {
         self.selectedKey = self.iconSlots[path.row][0];
@@ -164,6 +183,6 @@ UITableViewController *WTDetailsController(NSString *category, NSDictionary *set
     controller.category = category;
     controller.values = settings;
     controller.save = save;
-    controller.title = [category isEqual:@"colors"] ? @"自定义配色" : @"自定义图标";
+    controller.title = [category isEqual:@"colors"] ? @"整体配色" : @"自定义图标";
     return controller;
 }

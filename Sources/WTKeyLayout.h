@@ -28,4 +28,5 @@ void WTInstallKeyLayoutEditor(void);
 void WTUpdateKeyLayoutEditor(UIViewController *controller, UIView *input, NSDictionary *settings, BOOL editing);
 void WTCloseKeyLayoutEditor(void);
 UIViewController *WTLayoutActionPicker(NSDictionary *selection);
+UIViewController *WTKeyShadowPicker(void);
 UIViewController *WTLayoutShadowSettings(NSDictionary *selection);
