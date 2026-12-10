@@ -83,3 +83,25 @@ void WTKeyLayoutPublishCatalog(NSDictionary<NSString *, NSString *> *keys) {
     NSURL *url = changed ? WTKeyLayoutCatalogURL() : nil;
     if (url && ![catalog writeToURL:url atomically:YES]) catalog = nil;
 }
+
+static NSURL *WTKeyAppearanceCatalogURL(void) {
+    return [WTContainerURL() URLByAppendingPathComponent:@"WeTypeTheme-KeyAppearanceCatalog.plist"];
+}
+
+NSDictionary *WTKeyAppearanceCatalog(void) {
+    NSURL *url = WTKeyAppearanceCatalogURL();
+    return url ? [NSDictionary dictionaryWithContentsOfURL:url] ?: @{} : @{};
+}
+
+void WTKeyPublishAppearanceCatalog(NSString *panel, NSDictionary *keys, NSDictionary *colors) {
+    if (!panel.length || !keys.count || keys.count > 96) return;
+    static NSMutableDictionary *catalog;
+    if (!catalog) catalog = [WTKeyAppearanceCatalog() mutableCopy];
+    if (!catalog[panel] && catalog.count >= 48) return;
+    NSDictionary *entry = @{@"keys":keys, @"colors":colors ?: @{}};
+    if ([catalog[panel] isEqual:entry]) return;
+    NSURL *url = WTKeyAppearanceCatalogURL();
+    if (!url) return;
+    catalog[panel] = entry;
+    if (![catalog writeToURL:url atomically:YES]) catalog = nil;
+}

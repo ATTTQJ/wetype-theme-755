@@ -19,9 +19,11 @@
     NSDictionary *stored = WTReadSettingsWithStatus(&status);
     if (![status isEqual:@"ok"]) return;
     NSMutableDictionary *settings = [self.values mutableCopy];
-    for (NSString *key in @[WTKeyLayouts, WTKeyReplacementText, WTLinkedKeyLayouts, WTKeyAppearance])
+    for (NSString *key in @[WTKeyLayouts, WTKeyReplacementText, WTLinkedKeyLayouts, WTKeyAppearance, WTKeySwaps,
+                            WTKeyColorMode, WTKeyShadowMode, WTGlobalKeyShadow, WTCustomColors, @"colorHistory", @"favoriteColors"])
         settings[key] = stored[key];
     self.values = settings;
+    [self.tableView reloadData];
 }
 
 - (NSArray<NSArray<NSString *> *> *)colors {
@@ -48,7 +50,7 @@
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.icons ? 1 : 3; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return self.icons ? self.iconSlots.count : section == 2 ? 1 : self.colors.count;
+    return self.icons ? self.iconSlots.count : section == 2 ? 4 : self.colors.count;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -56,7 +58,7 @@
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return nil;
+    return !self.icons && section == 2 ? @"配色与阴影可独立切换。切换后保留之前保存的设置。" : nil;
 }
 
 - (NSString *)colorKey:(NSIndexPath *)path {
@@ -83,7 +85,22 @@
             cell.imageView.image = [UIImage systemImageNamed:slot[2]];
         }
     } else if (path.section == 2) {
-        cell.textLabel.text = @"按键阴影";
+        if (path.row == 0 || path.row == 2) {
+            BOOL colors = path.row == 0;
+            cell.textLabel.text = colors ? @"配色模式" : @"阴影模式";
+            UISegmentedControl *mode = [[UISegmentedControl alloc] initWithItems:@[@"整体", @"逐键"]];
+            mode.tag = path.row;
+            mode.accessibilityLabel = cell.textLabel.text;
+            mode.selectedSegmentIndex = [self.values[colors ? WTKeyColorMode : WTKeyShadowMode] boolValue];
+            [mode addTarget:self action:@selector(keyStyleModeChanged:) forControlEvents:UIControlEventValueChanged];
+            cell.accessoryView = mode;
+            cell.accessoryType = UITableViewCellAccessoryNone;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        } else if (path.row == 1) {
+            cell.textLabel.text = @"逐键配色与阴影";
+        } else {
+            cell.textLabel.text = @"整体按键阴影";
+        }
     } else {
         NSArray *role = self.colors[path.row];
         cell.textLabel.text = role[1];
@@ -102,6 +119,14 @@
     return cell;
 }
 
+- (void)keyStyleModeChanged:(UISegmentedControl *)control {
+    NSString *key = control.tag == 0 ? WTKeyColorMode : WTKeyShadowMode;
+    NSMutableDictionary *next = [WTReadSettings() mutableCopy];
+    next[key] = @(control.selectedSegmentIndex == 1);
+    if (self.save(next)) self.values = next;
+    else control.selectedSegmentIndex = [self.values[key] boolValue];
+}
+
 - (void)storeValue:(id)value group:(NSString *)group key:(NSString *)key {
     NSMutableDictionary *next = [self.values mutableCopy];
     NSMutableDictionary *items = [next[group] mutableCopy];
@@ -116,7 +141,10 @@
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
     [tableView deselectRowAtIndexPath:path animated:YES];
     if (!self.icons && path.section == 2) {
-        [self.navigationController pushViewController:WTKeyShadowPicker() animated:YES];
+        UIViewController *page = nil;
+        if (path.row == 1) page = WTKeyAppearanceList(self.save);
+        if (path.row == 3) page = WTLayoutShadowSettings(nil, self.save);
+        if (page) [self.navigationController pushViewController:page animated:YES];
         return;
     }
     UITableViewCell *source = [tableView cellForRowAtIndexPath:path];

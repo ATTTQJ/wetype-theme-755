@@ -1,4 +1,5 @@
 #import "WTTheme.h"
+#import "WTKeyLayout.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 static NSString *const WTBackupFormat = @"WeTypeThemeConfiguration";
@@ -149,7 +150,14 @@ static NSMutableDictionary *WTStageBackup(NSURL *url, NSDictionary *current, NSM
     }
     BOOL fonts = [archive[@"includesFonts"] isEqual:@YES];
     BOOL sounds = [archive[@"includesSounds"] isEqual:@YES];
-    NSMutableDictionary *settings = [WTValidatedSettings(archive[@"settings"]) mutableCopy];
+    NSDictionary *stored = archive[@"settings"];
+    NSMutableDictionary *settings = [WTValidatedSettings(stored) mutableCopy];
+    for (NSString *key in @[WTKeySwaps, WTGlobalKeyShadow, WTKeyColorMode, WTKeyShadowMode]) {
+        if (stored[key] && ![stored[key] isEqual:settings[key]]) {
+            WTBackupError(error, @"备份中的换位、配色或阴影设置无效。");
+            return nil;
+        }
+    }
     if (!WTBackupSettingsAreValid(settings)) {
         WTBackupError(error, @"备份中的外观设置无法读取。");
         return nil;

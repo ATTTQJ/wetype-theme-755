@@ -82,6 +82,7 @@ static char WTKeyFontActiveKey;
 static char WTLabelOriginalTextKey;
 static char WTLabelStyledTextKey;
 static char WTLabelFontSettingsKey;
+static char WTPlainOriginalFontKey, WTPlainAppliedFontKey;
 static char WTToolbarSlotKey;
 static char WTToolbarOriginalImagesKey;
 static char WTToolbarReplacementsKey;
@@ -149,22 +150,31 @@ static NSString *WTFunctionSlot(id key) {
     return name.length ? slots[name] : nil;
 }
 
-static UIColor *WTKeySpecificTint(id key) {
-    return WTOn() ? WTElementColor(WTCurrent, WTDark(key), WTFunctionSlot(key), @"tint") : nil;
+static UIColor *WTKeySpecificColor(UIView *key, NSString *role) {
+    if (![WTCurrent[WTKeyColorMode] boolValue]) return nil;
+    BOOL dark = WTDark(key);
+    NSString *individual = WTKeyIndividualColorKey(key, dark, role);
+    return (individual ? WTColorFromComponents(WTCurrent[WTCustomColors][individual]) : nil) ?:
+        WTElementColor(WTCurrent, dark, WTFunctionSlot(key), role);
+}
+
+static UIColor *WTKeySpecificTint(UIView *key) {
+    return WTOn() ? WTKeySpecificColor(WTKeyColorSource(key), @"tint") : nil;
 }
 
 static UIColor *WTKeyFillOverride(id key) {
     if (!WTOn() || !WTKeyName(key).length) return nil;
-    NSString *slot = WTFunctionSlot(key);
+    UIView *source = WTKeyColorSource(key);
+    NSString *slot = WTFunctionSlot(source);
     BOOL mainKey = !slot || [slot isEqual:@"space"];
     BOOL pressed = WTHighlighted(key);
     BOOL dark = WTDark(key);
-    UIColor *specific = WTElementColor(WTCurrent, dark, slot, pressed ? @"pressed" : @"fill");
+    UIColor *specific = WTKeySpecificColor(source, pressed ? @"pressed" : @"fill");
     return specific ?: WTThemeColor(WTCurrent, dark, pressed ? @"pressed" : mainKey ? @"letter" : @"function");
 }
 
 static UIColor *WTBackground(id key, SEL selector) {
-    return WTKeyFillOverride(key) ?: WTOriginalBackground(key, selector);
+    return WTKeyFillOverride(key) ?: WTOriginalBackground(WTOn() ? WTKeyColorSource(key) : key, selector);
 }
 
 static UIColor *WTKeyShadowColor(UIView *key, SEL selector) {
@@ -182,12 +192,14 @@ static CGFloat WTItemRadius(id item, SEL selector) {
 }
 
 static UIColor *WTTextTint(id key, SEL selector) {
-    UIColor *original = WTOriginalTint(key, selector);
-    return WTOn() && original ? (WTKeySpecificTint(key) ?: WTTintForView(key) ?: original) : original;
+    UIView *source = WTOn() ? WTKeyColorSource(key) : key;
+    UIColor *original = WTOriginalTint(source, selector);
+    return WTOn() ? (WTKeySpecificColor(source, @"tint") ?: (original ? WTTintForView(key) : nil) ?: original) : original;
 }
 
 static UIColor *WTSubTextTint(id key, SEL selector) {
-    return WTKeySpecificTint(key) ?: WTOriginalSubTint(key, selector);
+    UIView *source = WTOn() ? WTKeyColorSource(key) : key;
+    return (WTOn() ? WTKeySpecificColor(source, @"tint") : nil) ?: WTOriginalSubTint(source, selector);
 }
 
 static NSString *WTNativeReturnState(id key) {
@@ -196,18 +208,34 @@ static NSString *WTNativeReturnState(id key) {
         WTReturnStateForTitle(WTOriginalReturnText(key, title)) : nil;
 }
 
+static void WTStylePlainLabel(UILabel *label, NSDictionary *fontPrefs, BOOL fontActive, NSNumber *size, UIColor *tint) {
+    UIFont *current = label.font;
+    UIFont *applied = objc_getAssociatedObject(label, &WTPlainAppliedFontKey);
+    UIFont *original = [current isEqual:applied] ? objc_getAssociatedObject(label, &WTPlainOriginalFontKey) : current;
+    UIFont *font = fontActive ? WTThemeFont(fontPrefs, original) : original;
+    if (size) font = [font fontWithSize:size.doubleValue];
+    if (font && ![current isEqual:font]) label.font = font;
+    BOOL styled = font && ![font isEqual:original];
+    objc_setAssociatedObject(label, &WTPlainOriginalFontKey, styled ? original : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(label, &WTPlainAppliedFontKey, styled ? font : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (tint) label.textColor = tint;
+}
+
 static void WTStyleLabel(id label, NSDictionary *fontPrefs, NSNumber *pointSize, UIColor *tint) {
     SEL setText = @selector(setAttributedText:);
     if (![label respondsToSelector:setText]) return;
     NSAttributedString *displayed = WTObject(label, @selector(attributedText));
-    if (![displayed isKindOfClass:NSAttributedString.class] || !displayed.length) return;
+    BOOL fontActive = WTOn() && ([fontPrefs[WTFont] integerValue] != 0 || [fontPrefs[WTFontAsset] count] > 0);
+    if (![displayed isKindOfClass:NSAttributedString.class] || !displayed.length) {
+        if ([label isKindOfClass:UILabel.class]) WTStylePlainLabel(label, fontPrefs, fontActive, pointSize, tint);
+        return;
+    }
 
     NSAttributedString *previous = objc_getAssociatedObject(label, &WTLabelStyledTextKey);
     BOOL previouslyStyled = [previous isEqualToAttributedString:displayed];
-    BOOL fontActive = WTOn() && ([fontPrefs[WTFont] integerValue] != 0 || [fontPrefs[WTFontAsset] count] > 0);
     BOOL enabled = fontActive || pointSize || tint;
     NSArray *options = enabled ? @[fontPrefs[WTFont] ?: @0, fontPrefs[WTFontAsset] ?: @{},
-                                   pointSize ?: @0, tint ?: NSNull.null] : nil;
+                                   pointSize ?: @0, tint ?: NSNull.null, fontPrefs[WTRevision] ?: @""] : nil;
     if (previouslyStyled && [options isEqual:objc_getAssociatedObject(label, &WTLabelFontSettingsKey)]) return;
     if (!enabled && !previouslyStyled) return;
     NSAttributedString *original = previouslyStyled ? objc_getAssociatedObject(label, &WTLabelOriginalTextKey) : displayed;
@@ -247,8 +275,8 @@ static void WTSizeLabel(UIView *label, UIView *key, NSNumber *pointSize, BOOL hi
         return;
     }
     NSAttributedString *text = WTObject(label, @selector(attributedText));
-    if (![text isKindOfClass:NSAttributedString.class] || !text.length) return;
-    CGSize fit = text.size;
+    CGSize fit = [text isKindOfClass:NSAttributedString.class] && text.length ? text.size : label.intrinsicContentSize;
+    if (fit.width <= 0 || fit.height <= 0) return;
     CGFloat maximum = MAX(0, CGRectGetWidth(key.bounds) - 4);
     CGFloat width = MIN(maximum, MAX(CGRectGetWidth(native), ceil(fit.width) + 2));
     CGFloat height = MIN(CGRectGetHeight(key.bounds), MAX(CGRectGetHeight(native), ceil(fit.height) + 2));
@@ -1429,6 +1457,11 @@ static void WTReloadKeyboard(NSString *trigger, BOOL liveOnly) {
     }
 
     WTCurrent = snapshot;
+    if ([snapshot[WTFontAsset] count]) {
+        WTThemeFont(snapshot, [UIFont systemFontOfSize:16]);
+    } else if (revision && ![revision isEqual:WTLastAppliedSettings[WTRevision]]) {
+        WTLog(@"font selection=built-in choice=%@ settings=%@", snapshot[WTFont], readStatus);
+    }
     WTUpdateKeyLayoutEditor(WTKeyboardController, WTInputRoot, snapshot, WTLayoutEditing);
     UIView *root = WTVisibleKeyboardRoot();
     if (!root) {

@@ -52,6 +52,9 @@ FOUNDATION_EXPORT NSString *WTElementColorKey(BOOL dark, NSString *element, NSSt
 FOUNDATION_EXPORT UIColor *WTColorFromComponents(id value);
 FOUNDATION_EXPORT UITableViewController *WTColorController(NSString *title, NSString *key, UIColor *initial,
     NSDictionary *settings, BOOL (^save)(NSDictionary *values));
+FOUNDATION_EXPORT UITableViewController *WTColorControllerWithStorage(NSString *title, NSString *key, UIColor *initial,
+    NSDictionary *settings, NSArray *(^read)(NSDictionary *), void (^write)(NSMutableDictionary *, NSArray *),
+    BOOL (^save)(NSDictionary *values));
 FOUNDATION_EXPORT BOOL WTValidCaption(id text);
 FOUNDATION_EXPORT NSArray<NSArray<NSString *> *> *WTReturnStates(void);
 FOUNDATION_EXPORT NSString *WTReturnStateForTitle(NSString *title);

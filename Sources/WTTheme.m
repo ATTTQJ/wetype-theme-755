@@ -10,7 +10,7 @@
 #import <objc/runtime.h>
 #import <uuid/uuid.h>
 
-NSString *const WTVersion = @"0.3.10";
+NSString *const WTVersion = @"0.3.11";
 NSString *const WTEnabled = @"enabled";
 NSString *const WTPalette = @"palette";
 NSString *const WTRadius = @"radius";
@@ -50,7 +50,8 @@ NSString *WTAcknowledgementName(NSString *revision) {
 
 NSDictionary *WTDefaults(void) {
     return @{WTEnabled:@NO, WTPalette:@(WTPaletteOriginal), WTRadius:@9, WTGap:@0, WTFont:@0, WTIcons:@0,
-             WTAutoReload:@YES, WTCustomColors:@{}, WTFontAsset:@{}, WTIconAssets:@{}, WTAudioAsset:@{}, WTReturnMode:@(WTReturnOriginal), WTReturnText:@"", @"elementMetrics":@{}, WTReturnStatesKey:@{}, WTLogoKey:@{}, WTCandidateBackgroundVisible:@YES, WTToolbarBackgroundVisible:@YES, WTSpaceKey:@{}, WTFontLibrary:@[], WTAudioLibrary:@[], @"colorHistory":@{}, @"favoriteColors":@[], WTKeyLayouts:@{}, WTKeyReplacementText:@{}, WTLinkedKeyLayouts:@{}, WTKeyAppearance:@{}};
+             WTAutoReload:@YES, WTCustomColors:@{}, WTFontAsset:@{}, WTIconAssets:@{}, WTAudioAsset:@{}, WTReturnMode:@(WTReturnOriginal), WTReturnText:@"", @"elementMetrics":@{}, WTReturnStatesKey:@{}, WTLogoKey:@{}, WTCandidateBackgroundVisible:@YES, WTToolbarBackgroundVisible:@YES, WTSpaceKey:@{}, WTFontLibrary:@[], WTAudioLibrary:@[], @"colorHistory":@{}, @"favoriteColors":@[], WTKeyLayouts:@{}, WTKeyReplacementText:@{}, WTLinkedKeyLayouts:@{}, WTKeyAppearance:@{},
+             WTKeySwaps:@[], WTKeyColorMode:@YES, WTKeyShadowMode:@YES, WTGlobalKeyShadow:@{}};
 }
 
 NSURL *WTContainerURL(void) {
@@ -132,6 +133,11 @@ NSDictionary *WTValidatedSettings(NSDictionary *saved) {
     valid[WTKeyReplacementText] = WTValidatedKeyReplacementText(saved[WTKeyReplacementText]);
     valid[WTLinkedKeyLayouts] = WTValidatedLinkedKeyLayouts(saved[WTLinkedKeyLayouts]);
     valid[WTKeyAppearance] = WTValidatedKeyAppearance(saved[WTKeyAppearance]);
+    valid[WTKeySwaps] = WTValidatedKeySwaps(saved[WTKeySwaps]);
+    valid[WTGlobalKeyShadow] = WTValidatedShadow(saved[WTGlobalKeyShadow]);
+    for (NSString *key in @[WTKeyColorMode, WTKeyShadowMode]) {
+        if ([saved[key] isEqual:@YES] || [saved[key] isEqual:@NO]) valid[key] = saved[key];
+    }
     NSDictionary *maximum = @{WTEnabled:@1, WTPalette:@(WTPaletteMatte), WTRadius:@14, WTGap:@3, WTFont:@2,
                               WTIcons:@1, WTAutoReload:@1, WTLiveApply:@1, WTReturnMode:@(WTReturnCustomImage), WTCandidateBackgroundVisible:@1, WTToolbarBackgroundVisible:@1};
     for (NSString *key in maximum) {

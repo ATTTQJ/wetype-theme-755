@@ -11,6 +11,8 @@
 @property(nonatomic, copy) NSDictionary<NSString *, UIView *> *views;
 @property(nonatomic, copy) NSDictionary<NSString *, NSValue *> *nativeFrames;
 @property(nonatomic, copy) NSDictionary<NSString *, NSValue *> *appliedFrames;
+@property(nonatomic, copy) NSDictionary<NSString *, NSString *> *frameSources;
+@property(nonatomic, copy) NSDictionary<NSString *, NSString *> *colorSources;
 @property(nonatomic, copy) NSDictionary<NSString *, UIView *> *replacementButtons;
 @end
 
@@ -32,6 +34,8 @@
 @property(nonatomic, strong) UIStackView *values;
 @property(nonatomic, strong) UIStackView *actions;
 @property(nonatomic, strong) UIStackView *numberRow;
+@property(nonatomic, strong) UIStackView *swapActions;
+@property(nonatomic, strong) UIButton *swapScope;
 @property(nonatomic, copy) NSArray<UIStackView *> *digitRows;
 @property(nonatomic, strong) UIButton *mode;
 @property(nonatomic, strong) UIButton *swap;
@@ -42,6 +46,10 @@
 @property(nonatomic) NSInteger editingField;
 @property(nonatomic) BOOL trying;
 @property(nonatomic) BOOL swapping;
+@property(nonatomic) BOOL linkedSwap;
+@property(nonatomic) BOOL canLinkSwap;
+@property(nonatomic) BOOL confirmingColors;
+@property(nonatomic, copy) NSString *swapTarget;
 - (void)selectPanel:(UIView *)panel key:(NSString *)key;
 - (void)refresh;
 - (void)appendNumber:(NSString *)digit;
@@ -63,6 +71,7 @@ static NSDictionary *WTLayouts;
 static NSDictionary *WTReplacementTexts;
 static NSDictionary *WTKeyExtras;
 static NSDictionary *WTLinkedFrames;
+static NSArray<NSDictionary *> *WTSwaps;
 static NSMutableDictionary<NSString *, WTActionTemplate *> *WTActionTemplates;
 static NSDictionary *WTLayoutThemeSettings;
 static __weak UIInputViewController *WTLayoutController;
@@ -170,7 +179,14 @@ static BOOL WTFramesFit(NSDictionary<NSString *, NSValue *> *frames, NSDictionar
     return YES;
 }
 
-static NSDictionary<NSString *, NSValue *> *WTResolveFrames(UIView *panel, WTNativePanelKeys *state, NSDictionary *layout, NSDictionary *linked) {
+static void WTExchange(NSMutableDictionary *values, NSString *left, NSString *right) {
+    id previous = values[left];
+    values[left] = values[right];
+    values[right] = previous;
+}
+
+static NSDictionary<NSString *, NSValue *> *WTResolveFrames(UIView *panel, WTNativePanelKeys *state, NSDictionary *layout,
+                    NSDictionary *linked, NSArray<NSDictionary *> *swaps, NSDictionary *requiredSwap, BOOL publish) {
     NSMutableDictionary *frames = [state.nativeFrames mutableCopy];
     NSMutableSet *changed = [NSMutableSet new];
     for (NSString *key in state.views) {
@@ -180,9 +196,16 @@ static NSDictionary<NSString *, NSValue *> *WTResolveFrames(UIView *panel, WTNat
         [changed addObject:key];
     }
     if (!WTFramesFit(frames, state.nativeFrames, changed, panel.bounds)) return nil;
+    NSArray *keys = state.views.allKeys;
+    NSDictionary *roles = swaps.count ? WTQWERTYKeyRoles(keys) : nil;
+    NSMutableSet *paired = [NSMutableSet new];
+    for (NSDictionary *swap in swaps) {
+        NSArray *pair = WTKeySwapPair(swap, state.identifier, keys, roles);
+        if (pair) [paired addObjectsFromArray:pair];
+    }
     NSMutableSet *inherited = [NSMutableSet new];
-    for (NSString *key in [state.views.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
-        if ([changed containsObject:key]) continue;
+    for (NSString *key in [keys sortedArrayUsingSelector:@selector(compare:)]) {
+        if ([changed containsObject:key] || [paired containsObject:key]) continue;
         NSString *name = WTLinkedKeyName(key);
         NSArray *delta = name ? linked[name] : nil;
         if (!delta || [inherited containsObject:name]) continue;
@@ -194,6 +217,36 @@ static NSDictionary<NSString *, NSValue *> *WTResolveFrames(UIView *panel, WTNat
         frames[key] = [NSValue valueWithCGRect:WTLayoutScale(rect, panel.bounds)];
         if (WTFramesFit(frames, state.nativeFrames, [NSSet setWithObject:key], panel.bounds)) [inherited addObject:name];
         else frames[key] = previous;
+    }
+    NSMutableDictionary *frameSources = [NSMutableDictionary new], *colorSources = [NSMutableDictionary new];
+    NSMutableDictionary *reference = [state.nativeFrames mutableCopy];
+    for (NSDictionary *swap in swaps) {
+        NSArray *pair = WTKeySwapPair(swap, state.identifier, keys, roles);
+        if (!pair) {
+            if (swap == requiredSwap && [swap[@"panel"] isEqual:state.identifier]) return nil;
+            continue;
+        }
+        NSString *left = pair.firstObject, *right = pair.lastObject;
+        WTExchange(frames, left, right);
+        WTExchange(reference, left, right);
+        if (!WTFramesFit(frames, reference, [NSSet setWithArray:pair], panel.bounds)) {
+            if (swap == requiredSwap) return nil;
+            WTExchange(frames, left, right);
+            WTExchange(reference, left, right);
+            continue;
+        }
+        if (!frameSources[left]) frameSources[left] = left;
+        if (!frameSources[right]) frameSources[right] = right;
+        WTExchange(frameSources, left, right);
+        if ([swap[@"keepColors"] boolValue]) {
+            if (!colorSources[left]) colorSources[left] = left;
+            if (!colorSources[right]) colorSources[right] = right;
+            WTExchange(colorSources, left, right);
+        }
+    }
+    if (publish) {
+        state.frameSources = frameSources;
+        state.colorSources = colorSources;
     }
     return frames;
 }
@@ -243,11 +296,33 @@ static UIView *WTMakeNativeAlias(UIView *panel, WTActionTemplate *source) {
     return alias;
 }
 
-BOOL WTHasCustomKeyShadow(UIView *key) {
-    if (objc_getAssociatedObject(key, &WTAliasDestination)) return YES;
+UIView *WTKeyColorSource(UIView *key) {
+    UIView *destination = objc_getAssociatedObject(key, &WTAliasDestination) ?: key;
+    WTNativePanelKeys *state = objc_getAssociatedObject(destination.superview, &WTPanelStateKey);
+    NSString *identifier = state.colorSources.count ? WTLayoutKeyID(destination) : nil;
+    NSString *source = identifier ? state.colorSources[identifier] : nil;
+    return source ? state.views[source] ?: destination : destination;
+}
+
+NSString *WTKeyIndividualColorKey(UIView *key, BOOL dark, NSString *role) {
     WTNativePanelKeys *state = objc_getAssociatedObject(key.superview, &WTPanelStateKey);
     NSString *identifier = state ? WTLayoutKeyID(key) : nil;
-    return identifier && state.views[identifier] == key && WTKeyExtras[state.identifier][identifier][@"shadow"] != nil;
+    return WTIndividualKeyColorKey(state.identifier, identifier, dark, role);
+}
+
+static NSDictionary *WTKeyShadowStyle(UIView *key) {
+    if (![WTLayoutThemeSettings[WTEnabled] boolValue]) return nil;
+    if (![WTLayoutThemeSettings[WTKeyShadowMode] boolValue]) {
+        NSDictionary *style = WTLayoutThemeSettings[WTGlobalKeyShadow];
+        return style.count && WTLayoutKeyID(key) ? style : nil;
+    }
+    WTNativePanelKeys *state = objc_getAssociatedObject(key.superview, &WTPanelStateKey);
+    NSString *identifier = state ? WTLayoutKeyID(key) : nil;
+    return identifier && state.views[identifier] == key ? WTKeyExtras[state.identifier][identifier][@"shadow"] : nil;
+}
+
+BOOL WTHasCustomKeyShadow(UIView *key) {
+    return objc_getAssociatedObject(key, &WTAliasDestination) != nil || WTKeyShadowStyle(key) != nil;
 }
 
 void WTDecorateLayoutKey(UIView *key) {
@@ -273,7 +348,7 @@ void WTDecorateLayoutKey(UIView *key) {
     if (identifier && state.views[identifier] != key) return;
     WTDecorateKeyForeground(key, identifier && state.replacementButtons[identifier] != nil);
     CAShapeLayer *shadow = objc_getAssociatedObject(key, &WTKeyShadowLayer);
-    NSDictionary *style = identifier ? WTKeyExtras[state.identifier][identifier][@"shadow"] : nil;
+    NSDictionary *style = WTKeyShadowStyle(key);
     if (!style || !key.layer.superlayer) {
         [shadow removeFromSuperlayer];
         return;
@@ -284,12 +359,17 @@ void WTDecorateLayoutKey(UIView *key) {
     }
     CALayer *background = WTObject(key, NSSelectorFromString(@"backgroundLayer"));
     CGFloat gap = [WTLayoutThemeSettings[WTEnabled] boolValue] ? [WTLayoutThemeSettings[WTGap] doubleValue] : 0;
-    CGFloat inset = gap - [style[@"spread"] doubleValue];
-    CGRect outline = CGRectInset(key.bounds, inset, inset);
+    if (![background isKindOfClass:CALayer.class]) background = key.layer;
+    CGFloat spread = [style[@"spread"] doubleValue];
+    CGRect outline = [key.layer convertRect:background.bounds fromLayer:background];
+    outline = CGRectInset(outline, gap - spread, gap - spread);
+    BOOL follows = !style[@"followCorner"] || [style[@"followCorner"] boolValue];
+    CGFloat corner = follows ? MAX(0, background.cornerRadius + spread) : [(style[@"corner"] ?: @9) doubleValue];
+    corner = MIN(corner, MAX(0, MIN(CGRectGetWidth(outline), CGRectGetHeight(outline)) / 2));
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     shadow.frame = key.frame;
-    shadow.shadowPath = [UIBezierPath bezierPathWithRoundedRect:outline cornerRadius:background.cornerRadius].CGPath;
+    shadow.shadowPath = CGRectIsEmpty(outline) ? nil : [UIBezierPath bezierPathWithRoundedRect:outline cornerRadius:corner].CGPath;
     shadow.shadowColor = (WTColorFromComponents(style[@"color"]) ?: UIColor.blackColor).CGColor;
     shadow.shadowOpacity = [(style[@"opacity"] ?: @0.3) floatValue];
     shadow.shadowRadius = [(style[@"radius"] ?: @2) doubleValue];
@@ -352,7 +432,10 @@ static void WTApplyReplacementButtons(UIView *panel, WTNativePanelKeys *state) {
 static void WTApplyPanelFrames(UIView *panel) {
     WTNativePanelKeys *state = objc_getAssociatedObject(panel, &WTPanelStateKey);
     if (!state) return;
-    NSDictionary<NSString *, NSValue *> *frames = WTResolveFrames(panel, state, WTLayouts[state.identifier], WTLinkedFrames) ?: state.nativeFrames;
+    state.frameSources = nil;
+    state.colorSources = nil;
+    NSDictionary<NSString *, NSValue *> *frames = WTResolveFrames(panel, state, WTLayouts[state.identifier], WTLinkedFrames,
+                                                                 WTSwaps, nil, YES) ?: state.nativeFrames;
     NSMutableDictionary *applied = [NSMutableDictionary new];
     BOOL changed = NO;
     for (NSString *key in state.views) {
@@ -367,15 +450,109 @@ static void WTApplyPanelFrames(UIView *panel) {
     state.appliedFrames = applied;
     if (changed) WTInvalidateNativeHitMap(panel);
     WTApplyReplacementButtons(panel, state);
+    NSMutableDictionary *catalog = [NSMutableDictionary new];
+    for (NSString *key in state.views) {
+        NSString *role = WTKeySwapRole(key);
+        NSString *caption = role.length == 1 ? role : WTLayoutKeyCaption(state.views[key]);
+        if (caption.length && caption.length <= 64) catalog[key] = caption;
+    }
+    WTKeyPublishAppearanceCatalog(state.identifier, catalog, state.colorSources);
+}
+
+static void WTRefreshKeyAppearance(UIView *key) {
+    SEL update = NSSelectorFromString(@"setNeedsUpdateAppearance");
+    if ([key respondsToSelector:update]) ((void (*)(id, SEL))objc_msgSend)(key, update);
+    [key setNeedsLayout];
+}
+
+static BOOL WTPersistLayout(UIView *panel, NSMutableDictionary *settings) {
+    settings[WTRevision] = NSUUID.UUID.UUIDString;
+    settings[WTLiveApply] = @YES;
+    NSError *error = nil;
+    if (!WTSaveSettings(settings, &error)) {
+        WTInspector.status.text = error.localizedDescription ?: @"布局保存失败";
+        return NO;
+    }
+    WTLayouts = settings[WTKeyLayouts];
+    WTLinkedFrames = settings[WTLinkedKeyLayouts];
+    WTReplacementTexts = settings[WTKeyReplacementText];
+    WTKeyExtras = settings[WTKeyAppearance];
+    WTSwaps = settings[WTKeySwaps];
+    WTLayoutThemeSettings = settings;
+    WTNativePanelKeys *state = objc_getAssociatedObject(panel, &WTPanelStateKey);
+    [UIView performWithoutAnimation:^{
+        WTApplyPanelFrames(panel);
+        for (UIView *view in state.views.allValues) {
+            WTRefreshKeyAppearance(view);
+            [view layoutIfNeeded];
+        }
+        WTInvalidateNativeHitMap(panel);
+    }];
+    WTRequestReload();
+    return YES;
+}
+
+static NSMutableDictionary *WTReadLayoutForEdit(void) {
+    NSString *status = nil;
+    NSDictionary *settings = WTReadSettingsWithStatus(&status);
+    if ([status isEqual:@"ok"] || [status isEqual:@"read_failed NSCocoaErrorDomain:260"]) return [settings mutableCopy];
+    WTInspector.status.text = @"读取布局失败。请重载键盘后重试。";
+    return nil;
+}
+
+static BOOL WTSaveSwap(UIView *panel, NSString *first, NSString *second, BOOL linked, BOOL keepColors) {
+    WTNativePanelKeys *state = objc_getAssociatedObject(panel, &WTPanelStateKey);
+    if (!state.views[first] || !state.views[second]) return NO;
+    NSMutableDictionary *settings = WTReadLayoutForEdit();
+    if (!settings) return NO;
+    NSMutableArray *swaps = [settings[WTKeySwaps] mutableCopy];
+    NSDictionary *swap = @{@"panel":state.identifier, @"keys":@[first, second], @"linked":@(linked), @"keepColors":@(keepColors)};
+    NSMutableDictionary *layouts = [settings[WTKeyLayouts] mutableCopy];
+    NSMutableDictionary *layout = [layouts[state.identifier] mutableCopy] ?: [NSMutableDictionary new];
+    BOOL oldPair = !swaps.count && layout[first] && layout[second] &&
+        [layout[first] isEqual:WTKeyLayoutRectValues(WTLayoutNormalize(state.nativeFrames[second].CGRectValue, panel.bounds))] &&
+        [layout[second] isEqual:WTKeyLayoutRectValues(WTLayoutNormalize(state.nativeFrames[first].CGRectValue, panel.bounds))];
+    if (oldPair && linked) {
+        [layout removeObjectsForKeys:@[first, second]];
+        layouts[state.identifier] = layout.count ? layout : nil;
+        NSMutableDictionary *linkedFrames = [settings[WTLinkedKeyLayouts] mutableCopy];
+        for (NSString *key in @[first, second]) {
+            NSString *role = WTLinkedKeyName(key);
+            if (role) [linkedFrames removeObjectForKey:role];
+        }
+        settings[WTLinkedKeyLayouts] = linkedFrames;
+    }
+    [swaps addObject:swap];
+    if (![WTValidatedKeySwaps(swaps) isEqual:swaps] ||
+        !WTResolveFrames(panel, state, layout, settings[WTLinkedKeyLayouts], swaps, swap, NO)) {
+        WTInspector.status.text = @"无法换位。请检查按键是否重叠或尺寸过小。";
+        return NO;
+    }
+    settings[WTKeyLayouts] = layouts;
+    settings[WTKeySwaps] = swaps;
+    return WTPersistLayout(panel, settings);
 }
 
 static BOOL WTSavePanelChanges(UIView *panel, NSDictionary *layout, BOOL resetText, NSString *resetKey) {
     WTNativePanelKeys *state = objc_getAssociatedObject(panel, &WTPanelStateKey);
-    if (!state || !WTResolveFrames(panel, state, layout, @{})) {
+    NSMutableDictionary *settings = WTReadLayoutForEdit();
+    if (!settings) return NO;
+    NSArray *keys = state.views.allKeys;
+    NSDictionary *roles = resetText ? WTQWERTYKeyRoles(keys) : nil;
+    NSMutableArray *swaps = [settings[WTKeySwaps] mutableCopy];
+    if (resetText) {
+        NSIndexSet *remove = [swaps indexesOfObjectsPassingTest:^BOOL(NSDictionary *swap, NSUInteger idx, BOOL *stop) {
+            (void)idx;
+            (void)stop;
+            NSArray *pair = WTKeySwapPair(swap, state.identifier, keys, roles);
+            return resetKey ? [pair containsObject:resetKey] : pair != nil || [swap[@"panel"] isEqual:state.identifier];
+        }];
+        [swaps removeObjectsAtIndexes:remove];
+    }
+    if (!state || !WTResolveFrames(panel, state, layout, @{}, swaps, nil, NO)) {
         WTInspector.status.text = @"按键重叠、越界或尺寸太小";
         return NO;
     }
-    NSMutableDictionary *settings = [WTReadSettings() mutableCopy];
     NSMutableDictionary *layouts = [settings[WTKeyLayouts] mutableCopy];
     NSMutableDictionary *linked = [settings[WTLinkedKeyLayouts] mutableCopy];
     NSMutableSet<NSString *> *updatedFunctions = [NSMutableSet new];
@@ -414,6 +591,7 @@ static BOOL WTSavePanelChanges(UIView *panel, NSDictionary *layout, BOOL resetTe
         return NO;
     }
     settings[WTKeyLayouts] = validated;
+    settings[WTKeySwaps] = swaps;
     settings[WTLinkedKeyLayouts] = WTValidatedLinkedKeyLayouts(linked);
     if (resetText) {
         NSMutableDictionary *texts = [settings[WTKeyReplacementText] mutableCopy];
@@ -435,29 +613,7 @@ static BOOL WTSavePanelChanges(UIView *panel, NSDictionary *layout, BOOL resetTe
         } else [extras removeObjectForKey:state.identifier];
         settings[WTKeyAppearance] = extras;
     }
-    settings[WTRevision] = NSUUID.UUID.UUIDString;
-    settings[WTLiveApply] = @YES;
-    NSError *error = nil;
-    if (!WTSaveSettings(settings, &error)) {
-        WTInspector.status.text = error.localizedDescription ?: @"布局保存失败";
-        return NO;
-    }
-    WTLayouts = validated;
-    WTLinkedFrames = settings[WTLinkedKeyLayouts];
-    WTReplacementTexts = settings[WTKeyReplacementText];
-    WTKeyExtras = settings[WTKeyAppearance];
-    [UIView performWithoutAnimation:^{
-        WTApplyPanelFrames(panel);
-        for (UIView *view in state.views.allValues) {
-            SEL update = NSSelectorFromString(@"setNeedsUpdateAppearance");
-            if ([view respondsToSelector:update]) ((void (*)(id, SEL))objc_msgSend)(view, update);
-            [view setNeedsLayout];
-            [view layoutIfNeeded];
-        }
-        WTInvalidateNativeHitMap(panel);
-    }];
-    WTRequestReload();
-    return YES;
+    return WTPersistLayout(panel, settings);
 }
 
 static BOOL WTSavePanelFrames(UIView *panel, NSDictionary *layout) {
@@ -467,6 +623,7 @@ static BOOL WTSavePanelFrames(UIView *panel, NSDictionary *layout) {
 static BOOL WTSaveKeyFrame(UIView *panel, NSString *key, CGRect frame) {
     WTNativePanelKeys *state = objc_getAssociatedObject(panel, &WTPanelStateKey);
     if (!state.views[key] || CGRectIsEmpty(panel.bounds)) return NO;
+    key = state.frameSources[key] ?: key;
     NSMutableDictionary *layout = [WTLayouts[state.identifier] mutableCopy] ?: [NSMutableDictionary new];
     layout[key] = WTKeyLayoutRectValues(WTLayoutNormalize(frame, panel.bounds));
     if (CGRectIsNull(WTKeyLayoutRect(layout[key]))) {
@@ -514,6 +671,11 @@ static UIButton *WTInspectorButton(NSString *title, id owner, SEL action) {
     self.reset = WTInspectorButton(@"重置", self, @selector(resetKey));
     self.resetPage = WTInspectorButton(@"整页重置", self, @selector(resetLayout));
     self.actions = [[UIStackView alloc] initWithArrangedSubviews:@[self.mode, self.swap, self.reset, self.resetPage]];
+    self.swapScope = WTInspectorButton(@"中英 26 键", self, @selector(toggleSwapScope));
+    self.swapActions = [[UIStackView alloc] initWithArrangedSubviews:@[
+        self.swapScope, WTInspectorButton(@"颜色跟键", self, @selector(commitSwap)),
+        WTInspectorButton(@"颜色留位", self, @selector(confirmColorSwap)),
+        WTInspectorButton(@"取消", self, @selector(cancelSwap))]];
     self.numberRow = [[UIStackView alloc] initWithArrangedSubviews:@[
         WTInspectorButton(@"取消", self, @selector(cancelNumber)), WTInspectorButton(@"退格", self, @selector(backspace)),
         WTInspectorButton(@"应用", self, @selector(applyNumber))]];
@@ -527,7 +689,7 @@ static UIButton *WTInspectorButton(NSString *title, id owner, SEL action) {
         [digitRows addObject:[[UIStackView alloc] initWithArrangedSubviews:digits]];
     }
     self.digitRows = digitRows;
-    NSArray *rows = [@[self.values, self.actions] arrayByAddingObjectsFromArray:[self.digitRows arrayByAddingObject:self.numberRow]];
+    NSArray *rows = [@[self.values, self.actions, self.swapActions] arrayByAddingObjectsFromArray:[self.digitRows arrayByAddingObject:self.numberRow]];
     for (UIStackView *row in rows) {
         row.distribution = UIStackViewDistributionFillEqually;
         row.spacing = 4;
@@ -553,19 +715,22 @@ static UIButton *WTInspectorButton(NSString *title, id owner, SEL action) {
 }
 
 - (void)selectPanel:(UIView *)panel key:(NSString *)key {
-    if (self.swapping && self.panel == panel && self.selectedKey && ![self.selectedKey isEqual:key]) {
+    if (self.swapping && self.panel == panel && self.selectedKey && key && ![self.selectedKey isEqual:key]) {
         WTNativePanelKeys *state = objc_getAssociatedObject(panel, &WTPanelStateKey);
-        UIView *source = state.views[self.selectedKey], *target = state.views[key];
-        self.swapping = NO;
-        if (source && target) {
-            NSMutableDictionary *layout = [WTLayouts[state.identifier] mutableCopy] ?: [NSMutableDictionary new];
-            layout[self.selectedKey] = WTKeyLayoutRectValues(WTLayoutNormalize(target.frame, panel.bounds));
-            layout[key] = WTKeyLayoutRectValues(WTLayoutNormalize(source.frame, panel.bounds));
-            if (!WTSavePanelFrames(panel, layout)) return;
-        }
+        NSDictionary *roles = WTQWERTYKeyRoles(state.views.allKeys);
+        NSString *first = WTKeySwapRole(self.selectedKey), *second = WTKeySwapRole(key);
+        self.canLinkSwap = first && second && ![first isEqual:second] &&
+                           [roles[first] isEqual:self.selectedKey] && [roles[second] isEqual:key];
+        self.linkedSwap = self.canLinkSwap;
+        self.swapTarget = key;
+        self.confirmingColors = NO;
+        [self refresh];
+        return;
     } else if (self.panel != panel) {
         self.swapping = NO;
+        self.swapTarget = nil;
     }
+    if (self.swapping && self.swapTarget) return;
     self.panel = panel;
     self.selectedKey = key;
     WTNativePanelKeys *state = objc_getAssociatedObject(panel, &WTPanelStateKey);
@@ -578,8 +743,15 @@ static UIButton *WTInspectorButton(NSString *title, id owner, SEL action) {
     UIView *key = self.selectedKey ? state.views[self.selectedKey] : nil;
     self.numberRow.hidden = self.editingField < 0;
     for (UIStackView *row in self.digitRows) row.hidden = self.editingField < 0;
-    self.actions.hidden = self.editingField >= 0;
-    self.values.hidden = self.trying || self.editingField >= 0;
+    self.actions.hidden = self.editingField >= 0 || self.swapTarget != nil;
+    self.values.hidden = self.trying || self.editingField >= 0 || self.swapTarget != nil;
+    self.swapActions.hidden = self.swapTarget == nil;
+    self.swapScope.enabled = self.canLinkSwap && !self.confirmingColors;
+    [self.swapScope setTitle:self.linkedSwap ? @"中英 26 键" : @"当前面板" forState:UIControlStateNormal];
+    UIButton *follow = (UIButton *)self.swapActions.arrangedSubviews[1];
+    UIButton *stay = (UIButton *)self.swapActions.arrangedSubviews[2];
+    follow.enabled = !self.confirmingColors;
+    [stay setTitle:self.confirmingColors ? @"确认换位" : @"颜色留位" forState:UIControlStateNormal];
     self.swap.enabled = key && !self.trying;
     self.reset.enabled = key && !self.trying;
     self.resetPage.enabled = state && !self.trying;
@@ -603,6 +775,9 @@ static UIButton *WTInspectorButton(NSString *title, id owner, SEL action) {
     if (self.editingField >= 0) self.status.text = [NSString stringWithFormat:@"%@ %@ pt · 原始 %.1f pt",
         @[@"X", @"Y", @"宽度", @"高度"][self.editingField], self.number.length ? self.number : @"—", defaults[self.editingField]];
     else if (self.trying) self.status.text = @"在上方试打 · 布局已保存";
+    else if (self.confirmingColors) self.status.text = @"颜色留在原位置，同时更新这两个键的配色设置。";
+    else if (self.swapTarget) self.status.text = [NSString stringWithFormat:@"%@ ↔ %@：选择颜色如何处理",
+        WTLayoutKeyCaption(key), WTLayoutKeyCaption(state.views[self.swapTarget])];
     else if (self.swapping) self.status.text = @"点另一个键，与选中键交换";
     else self.status.text = key ? WTLayoutKeyCaption(key) : @"点选按键，或拖动按键调整位置";
 }
@@ -617,6 +792,34 @@ static UIButton *WTInspectorButton(NSString *title, id owner, SEL action) {
 - (void)swapKey {
     self.swapping = !self.swapping;
     [self refresh];
+}
+
+- (void)toggleSwapScope {
+    self.linkedSwap = !self.linkedSwap;
+    [self refresh];
+}
+
+- (void)cancelSwap {
+    self.swapping = NO;
+    self.swapTarget = nil;
+    self.confirmingColors = NO;
+    [self refresh];
+}
+
+- (void)commitSwap {
+    NSString *target = self.swapTarget;
+    if (!target || !WTSaveSwap(self.panel, self.selectedKey, target, self.linkedSwap, self.confirmingColors)) return;
+    [self cancelSwap];
+    [self selectPanel:self.panel key:target];
+    [objc_getAssociatedObject(self.panel, &WTSelectionViewKey) refresh];
+}
+
+- (void)confirmColorSwap {
+    if (self.confirmingColors) [self commitSwap];
+    else {
+        self.confirmingColors = YES;
+        [self refresh];
+    }
 }
 
 - (void)resetKey {
@@ -719,7 +922,7 @@ static UIButton *WTInspectorButton(NSString *title, id owner, SEL action) {
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (self.draggedKey || touches.count != 1 || WTInspector.editingField >= 0) return;
+    if (self.draggedKey || touches.count != 1 || WTInspector.editingField >= 0 || WTInspector.swapTarget) return;
     UITouch *touch = touches.anyObject;
     CGPoint point = [touch locationInView:self.panel];
     WTNativePanelKeys *state = objc_getAssociatedObject(self.panel, &WTPanelStateKey);
@@ -791,17 +994,6 @@ static void WTLayoutPanel(UIView *panel, SEL selector) {
         if (CGRectEqualToRect(view.frame, previous.appliedFrames[key].CGRectValue)) view.frame = previous.nativeFrames[key].CGRectValue;
     }
     WTNativePanelLayout(panel, selector);
-    if (!WTEditing && !WTLayouts.count && !WTLinkedFrames.count && !WTReplacementTexts.count && !WTKeyExtras.count) {
-        if (previous.appliedFrames.count) WTInvalidateNativeHitMap(panel);
-        [previous.replacementButtons.allValues makeObjectsPerformSelector:@selector(removeFromSuperview)];
-        for (UIView *view in previous.views.allValues) {
-            WTDecorateKeyForeground(view, NO);
-            [objc_getAssociatedObject(view, &WTKeyShadowLayer) removeFromSuperlayer];
-        }
-        objc_setAssociatedObject(panel, &WTPanelStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        overlay.hidden = YES;
-        return;
-    }
     id layout = WTObject(panel, NSSelectorFromString(@"layout"));
     NSInteger kind = WTIntegerProperty(layout, NSSelectorFromString(@"panelType"));
     NSDictionary *keys = WTEditableKeys(panel);
@@ -837,6 +1029,13 @@ static void WTLayoutPanel(UIView *panel, SEL selector) {
     state.nativeFrames = frames;
     objc_setAssociatedObject(panel, &WTPanelStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     WTApplyPanelFrames(panel);
+    if ([WTLayoutThemeSettings[WTEnabled] boolValue]) {
+        for (NSString *key in keys) {
+            NSString *source = state.colorSources[key] ?: key;
+            NSString *previousSource = previous.colorSources[key] ?: key;
+            if (previous.views[key] != keys[key] || ![source isEqual:previousSource]) WTRefreshKeyAppearance(keys[key]);
+        }
+    }
     if (WTEditing && WTInspector && WTPanelVisible(panel)) {
         if (!WTPanelVisible(WTInspector.panel)) [WTInspector selectPanel:panel key:nil];
         if (!overlay) {
@@ -931,11 +1130,13 @@ void WTUpdateKeyLayoutEditor(UIViewController *controller, UIView *input, NSDict
     while (root && ![root isKindOfClass:rootClass]) root = root.superview;
     if (root != WTEditorRoot) WTCloseKeyLayoutEditor();
     BOOL changed = ![WTLayouts isEqual:settings[WTKeyLayouts]] || ![WTReplacementTexts isEqual:settings[WTKeyReplacementText]] ||
-                   ![WTLinkedFrames isEqual:settings[WTLinkedKeyLayouts]] || ![WTKeyExtras isEqual:settings[WTKeyAppearance]];
+                   ![WTLinkedFrames isEqual:settings[WTLinkedKeyLayouts]] || ![WTKeyExtras isEqual:settings[WTKeyAppearance]] ||
+                   ![WTSwaps isEqual:settings[WTKeySwaps]];
     WTLayouts = settings[WTKeyLayouts];
     WTReplacementTexts = settings[WTKeyReplacementText];
     WTLinkedFrames = settings[WTLinkedKeyLayouts];
     WTKeyExtras = settings[WTKeyAppearance];
+    WTSwaps = settings[WTKeySwaps];
     WTLayoutThemeSettings = settings;
     WTLayoutController = [controller isKindOfClass:UIInputViewController.class] ? (UIInputViewController *)controller : nil;
     WTEditorRoot = root;

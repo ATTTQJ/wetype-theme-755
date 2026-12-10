@@ -17,7 +17,6 @@
 @end
 
 @interface WTKeyLayoutPage : UIViewController
-@property(nonatomic) BOOL shadowOnly;
 @end
 
 @implementation WTSettingsNavigationController
@@ -166,26 +165,21 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = self.shadowOnly ? @"按键阴影" : @"按键布局";
+    self.title = @"按键布局";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     UIButton *open = [UIButton buttonWithType:UIButtonTypeSystem];
-    [open setTitle:self.shadowOnly ? @"打开真键盘选键" : @"打开真键盘布局编辑器" forState:UIControlStateNormal];
+    [open setTitle:@"打开真键盘布局编辑器" forState:UIControlStateNormal];
     [open addTarget:self action:@selector(openEditor) forControlEvents:UIControlEventTouchUpInside];
     UIButton *replace = [UIButton buttonWithType:UIButtonTypeSystem];
     [replace setTitle:@"替换选中按键" forState:UIControlStateNormal];
     [replace addTarget:self action:@selector(replaceKey:) forControlEvents:UIControlEventTouchUpInside];
-    UIButton *shadow = [UIButton buttonWithType:UIButtonTypeSystem];
-    [shadow setTitle:@"选中按键的阴影" forState:UIControlStateNormal];
-    [shadow addTarget:self action:@selector(editShadow) forControlEvents:UIControlEventTouchUpInside];
     UILabel *instructions = [UILabel new];
     instructions.numberOfLines = 0;
-    instructions.text = self.shadowOnly ? @"在真键盘上点选一个键，再调整它的颜色、透明度和阴影大小。" :
-        @"切到微信键盘，点选或拖动键帽。位置、尺寸和重置都在键区下方。替换应用到当前选中的键。";
+    instructions.text = @"切到微信键盘，点选或拖动键帽。位置、尺寸和重置都在键区下方。替换应用到当前选中的键。";
     instructions.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
     instructions.adjustsFontForContentSizeCategory = YES;
     instructions.textColor = UIColor.secondaryLabelColor;
-    UIButton *edit = self.shadowOnly ? shadow : replace;
-    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[instructions, open, edit]];
+    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[instructions, open, replace]];
     content.axis = UILayoutConstraintAxisVertical;
     content.spacing = 12;
     content.translatesAutoresizingMaskIntoConstraints = NO;
@@ -196,7 +190,7 @@
         [content.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
         [content.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:16],
         [open.heightAnchor constraintGreaterThanOrEqualToConstant:44],
-        [edit.heightAnchor constraintGreaterThanOrEqualToConstant:44]
+        [replace.heightAnchor constraintGreaterThanOrEqualToConstant:44]
     ]];
 }
 
@@ -231,11 +225,6 @@
     menu.popoverPresentationController.sourceView = sender;
     menu.popoverPresentationController.sourceRect = sender.bounds;
     [self presentViewController:menu animated:YES completion:nil];
-}
-
-- (void)editShadow {
-    NSDictionary *selection = [self requireSelection];
-    if (selection) [self.navigationController pushViewController:WTLayoutShadowSettings(selection) animated:YES];
 }
 
 - (void)replaceKeyText:(NSDictionary *)selection {
@@ -291,12 +280,6 @@
 
 @end
 
-UIViewController *WTKeyShadowPicker(void) {
-    WTKeyLayoutPage *page = [WTKeyLayoutPage new];
-    page.shadowOnly = YES;
-    return page;
-}
-
 typedef NS_ENUM(NSInteger, WTSettingsSection) {
     WTSettingsSectionTheme,
     WTSettingsSectionKeys,
@@ -346,6 +329,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
         self.values[WTKeyReplacementText] = current[WTKeyReplacementText];
         self.values[WTLinkedKeyLayouts] = current[WTLinkedKeyLayouts];
         self.values[WTKeyAppearance] = current[WTKeyAppearance];
+        self.values[WTKeySwaps] = current[WTKeySwaps];
     }
 }
 

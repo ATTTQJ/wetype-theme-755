@@ -159,25 +159,55 @@ UIFont *WTThemeFont(NSDictionary *settings, UIFont *base) {
     NSDictionary *asset = settings[WTFontAsset];
     NSURL *url = WTAssetURL(asset);
     NSString *name = url ? asset[@"postScript"] : nil;
-    if (![name isKindOfClass:NSString.class] || !name.length) {
-        return WTFontWithChoice(base, [settings[WTFont] integerValue]);
-    }
+    UIFont *fallback = WTFontWithChoice(base, [settings[WTFont] integerValue]);
     static NSURL *attempted;
     static NSURL *registered;
+    static NSString *attemptedRevision;
+    static NSString *attemptedName;
     static BOOL canUseFont;
-    if (![attempted isEqual:url]) {
-        if (registered) CTFontManagerUnregisterFontsForURL((__bridge CFURLRef)registered,
-                                                           kCTFontManagerScopeProcess, NULL);
+    NSString *revision = settings[WTRevision] ?: @"";
+    if (![name isKindOfClass:NSString.class] || !name.length) {
+        if (asset.count && ![attemptedRevision isEqual:revision]) {
+            WTLog(@"custom font asset metadata or shared container unavailable");
+            attemptedRevision = [revision copy];
+        }
+        return fallback;
+    }
+    BOOL newFile = ![attempted isEqual:url] || ![attemptedName isEqual:name];
+    if (newFile || (!canUseFont && ![attemptedRevision isEqual:revision])) {
+        if (registered && newFile) {
+            CTFontManagerUnregisterFontsForURL((__bridge CFURLRef)registered, kCTFontManagerScopeProcess, NULL);
+            registered = nil;
+        }
         attempted = [url copy];
+        attemptedName = [name copy];
+        attemptedRevision = [revision copy];
+        canUseFont = NO;
+        if (![NSFileManager.defaultManager isReadableFileAtPath:url.path]) {
+            WTLog(@"custom font file unreadable; using built-in selection");
+            return fallback;
+        }
         CFErrorRef registrationError = NULL;
         BOOL loaded = CTFontManagerRegisterFontsForURL((__bridge CFURLRef)url, kCTFontManagerScopeProcess,
                                                        &registrationError);
-        registered = loaded ? attempted : nil;
+        if (loaded) registered = attempted;
         canUseFont = [UIFont fontWithName:name size:base.pointSize] != nil;
         NSError *error = CFBridgingRelease(registrationError);
         WTLog(@"custom font registered=%d usable=%d status=%ld", loaded, canUseFont, (long)error.code);
+        if (canUseFont) {
+            CTFontRef face = CTFontCreateWithName((__bridge CFStringRef)name, base.pointSize, NULL);
+            if (face) {
+                UniChar examples[] = {'A', 'a', '0', 0x4E2D};
+                CGGlyph glyphs[4] = {0};
+                CTFontGetGlyphsForCharacters(face, examples, glyphs, 4);
+                if (!glyphs[0] || !glyphs[1] || !glyphs[2] || !glyphs[3])
+                    WTLog(@"custom font sample coverage uppercase=%d lowercase=%d number=%d Chinese=%d",
+                          glyphs[0] != 0, glyphs[1] != 0, glyphs[2] != 0, glyphs[3] != 0);
+                CFRelease(face);
+            }
+        }
     }
-    return canUseFont ? ([UIFont fontWithName:name size:base.pointSize] ?: base) : base;
+    return canUseFont ? ([UIFont fontWithName:name size:base.pointSize] ?: fallback) : fallback;
 }
 
 UIImage *WTThemeImage(NSDictionary *settings, NSString *slot) {
