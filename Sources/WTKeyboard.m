@@ -1526,6 +1526,7 @@ static void WTObserveVisibleSettings(void) {
 }
 
 static void WTKeyboardAppear(id controller, SEL selector, BOOL animated) {
+    WTTrace(@"keyboard will appear");
     WTKeyboardController = controller;
     WTCurrent = WTReadSettings();
     WTOriginalKeyboardAppear(controller, selector, animated);
@@ -1539,6 +1540,7 @@ static void WTKeyboardDidAppear(id controller, SEL selector, BOOL animated) {
     WTUpdateLayoutSession();
     WTClosePreviewPanels(WTInputRoot);
     WTLog(@"keyboard appeared");
+    WTTraceNativeSettings(@"keyboard appeared");
     WTObserveVisibleSettings();
     WTReloadKeyboard(@"appear", NO);
 }
@@ -1553,6 +1555,7 @@ static void WTKeyboardDidDisappear(id controller, SEL selector, BOOL animated) {
     WTLastAppliedRoot = nil;
     WTInputRoot = nil;
     WTLog(@"keyboard disappeared");
+    WTFlushDiagnostics();
 }
 
 void WTInstallKeyboardTheme(void) {

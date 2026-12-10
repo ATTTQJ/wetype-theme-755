@@ -10,7 +10,7 @@
 #import <objc/runtime.h>
 #import <uuid/uuid.h>
 
-NSString *const WTVersion = @"0.3.11";
+NSString *const WTVersion = @"0.3.12";
 NSString *const WTEnabled = @"enabled";
 NSString *const WTPalette = @"palette";
 NSString *const WTRadius = @"radius";
@@ -400,10 +400,16 @@ static void WTInitialize(void) {
         WTLog(@"%@ shared group=%@ selection=%@ native adapter=%d", NSBundle.mainBundle.executableURL.lastPathComponent,
               WTResolvedAppGroup() ?: @"none", WTAppGroupResolutionStatus(), installed);
 #if WT_BUILD_APP
-        if (host) WTInstallAppEntry();
+        if (host) {
+            WTInstallNativeDiagnostics(NO);
+            WTInstallAppEntry();
+        }
 #endif
 #if WT_BUILD_KEYBOARD
-        if (keyboard) WTInstallKeyboardTheme();
+        if (keyboard) {
+            WTInstallNativeDiagnostics(YES);
+            WTInstallKeyboardTheme();
+        }
 #endif
     }
 }
