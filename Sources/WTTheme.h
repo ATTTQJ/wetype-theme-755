@@ -6,7 +6,6 @@ enum { WTPaletteOriginal = 3, WTPaletteMatte = 4 };
 FOUNDATION_EXPORT NSString *const WTRadius;
 FOUNDATION_EXPORT NSString *const WTGap;
 FOUNDATION_EXPORT NSString *const WTFont;
-FOUNDATION_EXPORT NSString *const WTIcons;
 FOUNDATION_EXPORT NSString *const WTAutoReload;
 FOUNDATION_EXPORT NSString *const WTCustomColors;
 FOUNDATION_EXPORT NSString *const WTFontAsset;

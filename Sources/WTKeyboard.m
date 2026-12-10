@@ -136,24 +136,13 @@ static NSInteger WTShiftIndex(id key) {
 }
 
 static NSString *WTFunctionSlot(id key) {
-    static NSDictionary *slots;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        slots = @{@"SHIFT":@"shift", @"123":@"numbers", @"T9_123":@"numbers",
-                  @"EMOTION":@"emoji", @",":@"comma", @"，":@"comma", @"COMMA":@"comma",
-                  @"AT":@"at", @"CHANGE":@"language", @"DEL":@"delete",
-                  @"RETURN":@"return", @"ENTER":@"return", @"NEWLINE":@"return",
-                  @"SWITCH":@"switch", @"SYMB":@"symbols", @"BACK":@"back",
-                  @"ABC":@"letters", @"SPACE":@"space"};
-    });
-    NSString *name = WTKeyName(key);
-    return name.length ? slots[name] : nil;
+    return WTKeyFunctionSlot(WTKeyName(key));
 }
 
 static UIColor *WTKeySpecificColor(UIView *key, NSString *role) {
     if (![WTCurrent[WTKeyColorMode] boolValue]) return nil;
     BOOL dark = WTDark(key);
-    NSString *individual = WTKeyIndividualColorKey(key, dark, role);
+    NSString *individual = WTKeyIndividualColorKey(key, WTCurrent[WTCustomColors], dark, role);
     return (individual ? WTColorFromComponents(WTCurrent[WTCustomColors][individual]) : nil) ?:
         WTElementColor(WTCurrent, dark, WTFunctionSlot(key), role);
 }
@@ -360,16 +349,6 @@ static UIFont *WTCandidateFont(id view, SEL selector) {
     return WTOn() ? WTThemeFont(WTCurrent, original) : original;
 }
 
-static UIImage *WTSymbol(NSString *name, CGSize size, UIColor *color) {
-    if (!name.length || size.width < 4 || size.height < 4) return nil;
-    CGFloat pointSize = MIN(size.width, size.height);
-    UIImageSymbolConfiguration *configuration =
-        [UIImageSymbolConfiguration configurationWithPointSize:pointSize weight:UIImageSymbolWeightMedium];
-    UIImage *symbol = [UIImage systemImageNamed:name withConfiguration:configuration];
-    if (!symbol) return nil;
-    return [symbol imageWithTintColor:color renderingMode:UIImageRenderingModeAlwaysOriginal];
-}
-
 static UIImage *WTFitIcon(UIImage *image, CGSize size, CGFloat fraction, CGFloat limit) {
     if (!image || size.width < 4 || size.height < 4 || size.width > 120 || size.height > 120) return nil;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
@@ -388,24 +367,18 @@ static UIImage *WTKeyIcon(id key, SEL selector) {
     if (!WTOn() || ![original isKindOfClass:UIImage.class]) return original;
     NSString *name = WTKeyName(key);
     NSString *slot = nil;
-    NSString *symbol = nil;
     if ([name isEqualToString:@"DEL"]) {
         slot = WTHighlighted(key) ? @"deletePressed" : @"delete";
-        symbol = WTHighlighted(key) ? @"delete.left.fill" : @"delete.left";
     } else if ([name isEqualToString:@"EMOTION"]) {
         slot = @"emoji";
-        symbol = @"face.smiling";
     } else if ([name isEqualToString:@"CHANGE"]) {
         slot = @"language";
-        symbol = @"character.bubble";
     } else if ([name isEqualToString:@"SWITCH"]) {
         slot = @"globe";
-        symbol = @"globe";
     } else if ([name isEqualToString:@"SHIFT"]) {
         NSInteger index = WTShiftIndex(key);
         if (index >= 0 && index < 3) {
             slot = @[@"shiftOff", @"shiftOn", @"capsLock"][index];
-            symbol = @[@"shift", @"shift.fill", @"capslock.fill"][index];
         }
     }
     UIImage *custom = WTThemeImage(WTCurrent, slot);
@@ -415,13 +388,6 @@ static UIImage *WTKeyIcon(id key, SEL selector) {
     BOOL explicitSize = limit >= 4 && size != nil;
     CGSize canvas = explicitSize ? CGSizeMake(limit, limit) : original.size;
     UIImage *rendered = WTFitIcon(custom, canvas, explicitSize ? 1 : 0.82, limit);
-    if (!rendered && symbol.length && [WTCurrent[WTIcons] boolValue]) {
-        UIColor *tint = WTTintForView(key);
-        if (!tint && WTOriginalTint)
-            tint = WTOriginalTint(key, NSSelectorFromString(@"tintColorForCurrentState"));
-        CGSize cap = CGSizeMake(MIN(canvas.width, limit), MIN(canvas.height, limit));
-        rendered = WTSymbol(symbol, cap, tint ?: UIColor.labelColor);
-    }
     UIImage *result = rendered ?: (explicitSize ?
         [WTFitIcon(original, canvas, 1, limit) imageWithRenderingMode:original.renderingMode] : original) ?: original;
     UIColor *specific = WTKeySpecificTint(key);
@@ -582,12 +548,7 @@ static UIImage *WTToolbarReplacement(UIButton *control, NSString *slot, UIImage 
         if ([WTCurrent[WTIconAssets][@"brand"][@"hidden"] boolValue]) custom = nil;
         tint = WTElementColor(WTCurrent, WTDark(control), slot, @"tint");
     }
-    NSString *symbol = nil;
-    if (!custom && [WTCurrent[WTIcons] boolValue]) {
-        symbol = [slot isEqual:@"clipboard"] ? @"list.clipboard" : [slot isEqual:@"voice"] ? @"mic" : nil;
-        if (symbol) tint = WTTintForView(control) ?: control.tintColor ?: UIColor.labelColor;
-    }
-    if (!custom && !symbol && !size && !tint) return nil;
+    if (!custom && !size && !tint) return nil;
 
     static NSCache *cache;
     static dispatch_once_t once;
@@ -596,17 +557,12 @@ static UIImage *WTToolbarReplacement(UIButton *control, NSString *slot, UIImage 
                                             CGRectGetWidth(control.bounds) : 36) : 18;
     CGSize canvas = size ? CGSizeMake(limit, limit) : base.size;
     NSArray *dimensions = @[@(canvas.width), @(canvas.height), size ?: @0];
-    NSArray *key = symbol ? @[symbol, tint, dimensions] : @[custom ?: base, dimensions, tint ?: NSNull.null];
+    NSArray *key = @[custom ?: base, dimensions, tint ?: NSNull.null];
     UIImage *image = [cache objectForKey:key];
     if (!image) {
-        if (symbol) {
-            CGSize cap = CGSizeMake(MIN(canvas.width, limit), MIN(canvas.height, limit));
-            image = WTSymbol(symbol, cap, tint);
-        } else {
-            image = tint && !custom && !size ? base : WTFitIcon(custom ?: base, canvas, size ? 1 : 0.81, limit);
-            if (tint) image = [image imageWithTintColor:tint renderingMode:UIImageRenderingModeAlwaysOriginal];
-            else if (!custom) image = [image imageWithRenderingMode:base.renderingMode];
-        }
+        image = tint && !custom && !size ? base : WTFitIcon(custom ?: base, canvas, size ? 1 : 0.81, limit);
+        if (tint) image = [image imageWithTintColor:tint renderingMode:UIImageRenderingModeAlwaysOriginal];
+        else if (!custom) image = [image imageWithRenderingMode:base.renderingMode];
         if (image) [cache setObject:image forKey:key];
     }
     return image;

@@ -304,10 +304,10 @@ UIView *WTKeyColorSource(UIView *key) {
     return source ? state.views[source] ?: destination : destination;
 }
 
-NSString *WTKeyIndividualColorKey(UIView *key, BOOL dark, NSString *role) {
+NSString *WTKeyIndividualColorKey(UIView *key, NSDictionary *colors, BOOL dark, NSString *role) {
     WTNativePanelKeys *state = objc_getAssociatedObject(key.superview, &WTPanelStateKey);
     NSString *identifier = state ? WTLayoutKeyID(key) : nil;
-    return WTIndividualKeyColorKey(state.identifier, identifier, dark, role);
+    return WTIndividualKeyColorStorageKey(colors, state.identifier, identifier, dark, role);
 }
 
 static NSDictionary *WTKeyShadowStyle(UIView *key) {
@@ -318,7 +318,10 @@ static NSDictionary *WTKeyShadowStyle(UIView *key) {
     }
     WTNativePanelKeys *state = objc_getAssociatedObject(key.superview, &WTPanelStateKey);
     NSString *identifier = state ? WTLayoutKeyID(key) : nil;
-    return identifier && state.views[identifier] == key ? WTKeyExtras[state.identifier][identifier][@"shadow"] : nil;
+    if (!identifier || state.views[identifier] != key) return nil;
+    NSDictionary *keys = WTKeyExtras[state.identifier];
+    NSString *storage = WTKeyShadowStorageKey(keys, identifier);
+    return keys[storage][@"shadow"];
 }
 
 BOOL WTHasCustomKeyShadow(UIView *key) {
@@ -450,13 +453,26 @@ static void WTApplyPanelFrames(UIView *panel) {
     state.appliedFrames = applied;
     if (changed) WTInvalidateNativeHitMap(panel);
     WTApplyReplacementButtons(panel, state);
+    if (!WTPanelVisible(panel) || CGRectIsEmpty(panel.bounds)) return;
     NSMutableDictionary *catalog = [NSMutableDictionary new];
+    NSMutableDictionary *previewFrames = [NSMutableDictionary new];
     for (NSString *key in state.views) {
-        NSString *role = WTKeySwapRole(key);
-        NSString *caption = role.length == 1 ? role : WTLayoutKeyCaption(state.views[key]);
-        if (caption.length && caption.length <= 64) catalog[key] = caption;
+        NSString *resource = WTResourceKeyID(key);
+        NSString *caption = resource.length > 4 ? [resource substringFromIndex:4] : nil;
+        CGRect visible = CGRectIntersection(frames[key].CGRectValue, panel.bounds);
+        if (!caption.length || caption.length > 64 || CGRectIsEmpty(visible)) continue;
+        CGRect normalized = WTLayoutNormalize(visible, panel.bounds);
+        CGFloat x = round(CGRectGetMinX(normalized) * 10000) / 10000;
+        CGFloat y = round(CGRectGetMinY(normalized) * 10000) / 10000;
+        CGFloat right = round(CGRectGetMaxX(normalized) * 10000) / 10000;
+        CGFloat bottom = round(CGRectGetMaxY(normalized) * 10000) / 10000;
+        NSArray *geometry = WTKeyLayoutRectValues(CGRectMake(x, y, right - x, bottom - y));
+        if (CGRectIsNull(WTKeyLayoutRect(geometry))) continue;
+        catalog[key] = caption;
+        previewFrames[key] = geometry;
     }
-    WTKeyPublishAppearanceCatalog(state.identifier, catalog, state.colorSources);
+    CGFloat aspect = CGRectGetWidth(panel.bounds) / CGRectGetHeight(panel.bounds);
+    WTKeyPublishAppearanceCatalog(state.identifier, catalog, state.colorSources, previewFrames, round(aspect * 1000) / 1000);
 }
 
 static void WTRefreshKeyAppearance(UIView *key) {

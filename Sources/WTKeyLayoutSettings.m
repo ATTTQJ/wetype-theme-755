@@ -104,8 +104,10 @@ static void WTShowKeySettingsError(UIViewController *page, NSError *error) {
 @end
 
 static NSDictionary *WTStoredShadow(NSDictionary *settings, NSDictionary *selection) {
-    return selection ? settings[WTKeyAppearance][selection[@"panel"]][selection[@"key"]][@"shadow"] ?: @{} :
-                       settings[WTGlobalKeyShadow];
+    if (!selection) return settings[WTGlobalKeyShadow];
+    NSDictionary *keys = settings[WTKeyAppearance][selection[@"panel"]];
+    NSString *key = WTKeyShadowStorageKey(keys, selection[@"key"]);
+    return keys[key][@"shadow"] ?: @{};
 }
 
 static void WTStoreShadow(NSMutableDictionary *settings, NSDictionary *selection, NSDictionary *shadow) {
@@ -113,9 +115,10 @@ static void WTStoreShadow(NSMutableDictionary *settings, NSDictionary *selection
         settings[WTGlobalKeyShadow] = shadow;
         return;
     }
-    NSString *panel = selection[@"panel"], *key = selection[@"key"];
+    NSString *panel = selection[@"panel"];
     NSMutableDictionary *appearance = [settings[WTKeyAppearance] mutableCopy];
     NSMutableDictionary *keys = [appearance[panel] mutableCopy] ?: [NSMutableDictionary new];
+    NSString *key = WTKeyShadowStorageKey(keys, selection[@"key"]);
     NSMutableDictionary *entry = [keys[key] mutableCopy] ?: [NSMutableDictionary new];
     entry[@"shadow"] = shadow.count ? shadow : nil;
     keys[key] = entry.count ? entry : nil;
@@ -257,8 +260,9 @@ static void WTStoreShadow(NSMutableDictionary *settings, NSDictionary *selection
 
 - (NSString *)colorKeyAt:(NSIndexPath *)path {
     NSString *panel = self.selection[@"panel"], *key = self.selection[@"key"];
-    NSString *source = WTKeyAppearanceCatalog()[panel][@"colors"][key] ?: key;
-    return WTIndividualKeyColorKey(panel, source, path.section == 1, @[@"fill", @"pressed", @"tint"][path.row]);
+    NSString *source = self.selection[@"colorSource"] ?: key;
+    return WTIndividualKeyColorStorageKey(self.values[WTCustomColors], panel, source, path.section == 1,
+                                          @[@"fill", @"pressed", @"tint"][path.row]);
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
@@ -306,105 +310,9 @@ static void WTStoreShadow(NSMutableDictionary *settings, NSDictionary *selection
 
 @end
 
-@interface WTKeyAppearanceListPage : UITableViewController <UISearchResultsUpdating>
-@property(nonatomic, copy) NSDictionary *catalog;
-@property(nonatomic, copy) NSArray<NSString *> *panels;
-@property(nonatomic, copy) NSDictionary *matches;
-@property(nonatomic, copy) BOOL (^save)(NSDictionary *values);
-@end
-
-@implementation WTKeyAppearanceListPage
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title = @"逐键配色与阴影";
-    UISearchController *search = [[UISearchController alloc] initWithSearchResultsController:nil];
-    search.searchResultsUpdater = self;
-    search.obscuresBackgroundDuringPresentation = NO;
-    search.searchBar.placeholder = @"搜索按键";
-    self.navigationItem.searchController = search;
-    self.definesPresentationContext = YES;
-}
-
-- (void)viewWillAppear:(BOOL)animated {
-    [super viewWillAppear:animated];
-    self.catalog = WTKeyAppearanceCatalog();
-    [self updateSearchResultsForSearchController:self.navigationItem.searchController];
-}
-
-- (NSString *)captionForKey:(NSString *)key panel:(NSString *)panel {
-    static NSDictionary *labels;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        labels = @{@"language":@"中英切换", @"space":@"空格", @"return":@"回车", @"delete":@"删除",
-                   @"shift":@"大小写", @"emoji":@"表情", @"comma":@"逗号", @"period":@"句号",
-                   @"symbols":@"符号", @"numbers":@"数字面板"};
-    });
-    NSString *role = WTKeySwapRole(key);
-    return (role ? labels[role] : nil) ?: self.catalog[panel][@"keys"][key];
-}
-
-- (void)updateSearchResultsForSearchController:(UISearchController *)search {
-    NSString *query = search.searchBar.text;
-    NSMutableDictionary *matches = [NSMutableDictionary new];
-    for (NSString *panel in self.catalog) {
-        NSDictionary *keys = self.catalog[panel][@"keys"];
-        if (![keys isKindOfClass:NSDictionary.class]) continue;
-        NSMutableArray *filtered = [NSMutableArray new];
-        for (NSString *key in keys) {
-            NSString *caption = [self captionForKey:key panel:panel];
-            if (!query.length || [caption localizedCaseInsensitiveContainsString:query] ||
-                [key localizedCaseInsensitiveContainsString:query]) [filtered addObject:key];
-        }
-        if (filtered.count) matches[panel] = [filtered sortedArrayUsingComparator:^NSComparisonResult(NSString *first, NSString *second) {
-            return [[self captionForKey:first panel:panel] localizedStandardCompare:[self captionForKey:second panel:panel]];
-        }];
-    }
-    self.matches = matches;
-    self.panels = [matches.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
-    if (!self.panels.count) {
-        UILabel *message = [UILabel new];
-        message.text = self.catalog.count ? @"未找到按键" : @"先打开微信键盘，再返回这里查看按键。";
-        message.textAlignment = NSTextAlignmentCenter;
-        message.numberOfLines = 0;
-        message.textColor = UIColor.secondaryLabelColor;
-        self.tableView.backgroundView = message;
-    } else self.tableView.backgroundView = nil;
-    [self.tableView reloadData];
-}
-
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.panels.count; }
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [self.matches[self.panels[section]] count];
-}
-- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    NSString *panel = self.panels[section];
-    NSDictionary *keys = self.catalog[panel][@"keys"];
-    return [NSString stringWithFormat:@"%@面板 %@", WTQWERTYKeyRoles(keys.allKeys) ? @"26 键 · " : @"", panel];
-}
-
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
-    NSString *panel = self.panels[path.section], *key = self.matches[panel][path.row];
-    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-    cell.textLabel.text = [self captionForKey:key panel:panel];
-    cell.textLabel.adjustsFontForContentSizeCategory = YES;
-    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    return cell;
-}
-
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
-    [tableView deselectRowAtIndexPath:path animated:YES];
-    NSString *panel = self.panels[path.section], *key = self.matches[panel][path.row];
+UIViewController *WTIndividualKeySettings(NSDictionary *selection, BOOL (^save)(NSDictionary *values)) {
     WTIndividualKeyPage *page = [[WTIndividualKeyPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.selection = @{@"panel":panel, @"key":key, @"caption":[self captionForKey:key panel:panel]};
-    page.save = self.save;
-    [self.navigationController pushViewController:page animated:YES];
-}
-
-@end
-
-UIViewController *WTKeyAppearanceList(BOOL (^save)(NSDictionary *values)) {
-    WTKeyAppearanceListPage *page = [[WTKeyAppearanceListPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    page.selection = selection;
     page.save = save;
     return page;
 }

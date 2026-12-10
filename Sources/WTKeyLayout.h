@@ -22,6 +22,10 @@ NSDictionary<NSString *, NSString *> *WTQWERTYKeyRoles(NSArray<NSString *> *keys
 NSArray<NSString *> *WTKeySwapPair(NSDictionary *swap, NSString *panel, NSArray<NSString *> *keys,
                                    NSDictionary<NSString *, NSString *> *roles);
 NSString *WTIndividualKeyColorKey(NSString *panel, NSString *key, BOOL dark, NSString *role);
+NSString *WTResourceKeyID(NSString *key);
+NSString *WTIndividualKeyColorStorageKey(NSDictionary *colors, NSString *panel, NSString *key, BOOL dark, NSString *role);
+NSString *WTKeyShadowStorageKey(NSDictionary *keys, NSString *key);
+NSString *WTKeyFunctionSlot(NSString *key);
 NSString *WTLinkedKeyName(NSString *identifier);
 BOOL WTKeyOverlapAllowed(CGRect first, CGRect second, CGRect nativeFirst, CGRect nativeSecond);
 CGRect WTKeyLayoutRect(id value);
@@ -34,14 +38,17 @@ void WTKeyLayoutPublishSelection(NSString *panel, NSString *key, NSString *capti
 NSDictionary<NSString *, NSString *> *WTKeyLayoutCatalog(void);
 void WTKeyLayoutPublishCatalog(NSDictionary<NSString *, NSString *> *keys);
 NSDictionary *WTKeyAppearanceCatalog(void);
-void WTKeyPublishAppearanceCatalog(NSString *panel, NSDictionary *keys, NSDictionary *colors);
+void WTKeyPublishAppearanceCatalog(NSString *panel, NSDictionary *keys, NSDictionary *colors,
+                                   NSDictionary *frames, CGFloat aspect);
 UIView *WTKeyColorSource(UIView *key);
-NSString *WTKeyIndividualColorKey(UIView *key, BOOL dark, NSString *role);
+NSString *WTKeyIndividualColorKey(UIView *key, NSDictionary *colors, BOOL dark, NSString *role);
 void WTDecorateLayoutKey(UIView *key);
 BOOL WTHasCustomKeyShadow(UIView *key);
 void WTInstallKeyLayoutEditor(void);
 void WTUpdateKeyLayoutEditor(UIViewController *controller, UIView *input, NSDictionary *settings, BOOL editing);
 void WTCloseKeyLayoutEditor(void);
 UIViewController *WTLayoutActionPicker(NSDictionary *selection);
-UIViewController *WTKeyAppearanceList(BOOL (^save)(NSDictionary *values));
+UIViewController *WTKeyAppearancePreview(BOOL (^save)(NSDictionary *values));
+BOOL WTPageUsesEmbeddedKeyboardPreview(UIViewController *page);
 UIViewController *WTLayoutShadowSettings(NSDictionary *selection, BOOL (^save)(NSDictionary *values));
+UIViewController *WTIndividualKeySettings(NSDictionary *selection, BOOL (^save)(NSDictionary *values));

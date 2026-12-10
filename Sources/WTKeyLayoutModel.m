@@ -101,6 +101,45 @@ NSString *WTIndividualKeyColorKey(NSString *panel, NSString *key, BOOL dark, NSS
         key, dark ? @"dark" : @"light", role] : nil;
 }
 
+NSString *WTResourceKeyID(NSString *key) {
+    NSRange separator = [key rangeOfString:@":"];
+    NSString *raw = key;
+    if (key.length && separator.location != NSNotFound && separator.location > 0) {
+        NSString *prefix = [key substringToIndex:separator.location];
+        if ([prefix isEqual:@"ini"] || [prefix rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location == NSNotFound)
+            raw = [key substringFromIndex:NSMaxRange(separator)];
+    }
+    NSString *name = [[raw stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"[]"]] uppercaseString];
+    if ([name hasPrefix:@"KEY_"]) name = [name substringFromIndex:4];
+    return name.length ? [@"ini:" stringByAppendingString:name] : nil;
+}
+
+NSString *WTIndividualKeyColorStorageKey(NSDictionary *colors, NSString *panel, NSString *key, BOOL dark, NSString *role) {
+    NSString *exact = WTIndividualKeyColorKey(panel, key, dark, role);
+    if (!exact || colors[exact]) return exact;
+    NSString *resource = WTIndividualKeyColorKey(panel, WTResourceKeyID(key), dark, role);
+    return resource && colors[resource] ? resource : exact;
+}
+
+NSString *WTKeyShadowStorageKey(NSDictionary *keys, NSString *key) {
+    if (!key || keys[key][@"shadow"]) return key;
+    NSString *resource = WTResourceKeyID(key);
+    return resource && keys[resource][@"shadow"] ? resource : key;
+}
+
+NSString *WTKeyFunctionSlot(NSString *key) {
+    static NSDictionary *slots;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        slots = @{@"SHIFT":@"shift", @"123":@"numbers", @"T9_123":@"numbers", @"EMOTION":@"emoji",
+                  @",":@"comma", @"，":@"comma", @"COMMA":@"comma", @"AT":@"at", @"CHANGE":@"language", @"DEL":@"delete",
+                  @"RETURN":@"return", @"ENTER":@"return", @"NEWLINE":@"return", @"SWITCH":@"switch", @"SYMB":@"symbols",
+                  @"BACK":@"back", @"ABC":@"letters", @"SPACE":@"space"};
+    });
+    NSString *resource = WTResourceKeyID(key);
+    return resource ? slots[[resource substringFromIndex:4]] : nil;
+}
+
 NSDictionary *WTValidatedShadow(id value) {
     if (![value isKindOfClass:NSDictionary.class]) return @{};
     NSMutableDictionary *style = [NSMutableDictionary new];

@@ -64,7 +64,27 @@ static NSData *WTReadBackupFile(NSURL *url, NSUInteger maximum, NSError **error)
     return nil;
 }
 
-static NSURL *WTExportBackup(NSDictionary *source, BOOL fonts, BOOL sounds, NSError **error) {
+static void WTPruneMissingBackupAssets(NSMutableDictionary *settings, NSSet<NSString *> *missing) {
+    if (!missing.count) return;
+    NSMutableDictionary *icons = [settings[WTIconAssets] mutableCopy];
+    for (NSString *slot in icons.allKeys) {
+        NSString *name = icons[slot][@"file"];
+        if (name && [missing containsObject:name]) [icons removeObjectForKey:slot];
+    }
+    settings[WTIconAssets] = icons;
+    for (NSArray<NSString *> *keys in @[@[WTFontAsset, WTFontLibrary], @[WTAudioAsset, WTAudioLibrary]]) {
+        NSString *active = keys[0], *library = keys[1];
+        NSString *name = settings[active][@"file"];
+        if (name && [missing containsObject:name]) settings[active] = @{};
+        if (!settings[library]) continue;
+        NSMutableArray *available = [NSMutableArray new];
+        for (NSDictionary *asset in settings[library])
+            if (![missing containsObject:asset[@"file"]]) [available addObject:asset];
+        settings[library] = available;
+    }
+}
+
+static NSURL *WTExportBackup(NSDictionary *source, BOOL fonts, BOOL sounds, NSUInteger *missingCount, NSError **error) {
     NSMutableDictionary *settings = [WTValidatedSettings(source) mutableCopy];
     [settings removeObjectsForKeys:@[WTRevision, WTLiveApply]];
     if (!fonts) [settings removeObjectsForKeys:WTBackupCategoryKeys(NO)];
@@ -77,13 +97,35 @@ static NSURL *WTExportBackup(NSDictionary *source, BOOL fonts, BOOL sounds, NSEr
     }
     NSUInteger remaining = WTBackupSizeLimit;
     NSMutableDictionary *files = [NSMutableDictionary new];
+    NSMutableSet<NSString *> *missing = [NSMutableSet new];
     for (NSString *name in assets) {
         NSArray *entry = assets[name];
-        NSData *data = WTReadBackupFile(WTAssetURL(entry[1]), remaining, error);
-        if (!data) return nil;
+        NSError *readError = nil;
+        NSData *data = WTReadBackupFile(WTAssetURL(entry[1]), remaining, &readError);
+        if (!data) {
+            if ([readError.domain isEqual:NSCocoaErrorDomain] &&
+                (readError.code == NSFileNoSuchFileError || readError.code == NSFileReadNoSuchFileError)) {
+                [missing addObject:name];
+                continue;
+            }
+            if (error) *error = readError;
+            return nil;
+        }
         files[name] = data;
         remaining -= data.length;
     }
+    BOOL hadFonts = [settings[WTFontAsset] count] || [settings[WTFontLibrary] count];
+    BOOL hadSounds = [settings[WTAudioAsset] count] || [settings[WTAudioLibrary] count];
+    WTPruneMissingBackupAssets(settings, missing);
+    if (fonts && hadFonts && ![settings[WTFontAsset] count] && ![settings[WTFontLibrary] count]) {
+        fonts = NO;
+        [settings removeObjectsForKeys:WTBackupCategoryKeys(NO)];
+    }
+    if (sounds && hadSounds && ![settings[WTAudioAsset] count] && ![settings[WTAudioLibrary] count]) {
+        sounds = NO;
+        [settings removeObjectsForKeys:WTBackupCategoryKeys(YES)];
+    }
+    if (missingCount) *missingCount = missing.count;
     NSDictionary *backup = @{@"format":WTBackupFormat, @"schema":@1, @"appVersion":WTVersion,
         @"includesFonts":@(fonts), @"includesSounds":@(sounds), @"settings":settings, @"files":files};
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:backup format:NSPropertyListBinaryFormat_v1_0
@@ -277,15 +319,33 @@ static NSMutableDictionary *WTStageBackup(NSURL *url, NSDictionary *current, NSM
     [self presentViewController:alert animated:YES completion:nil];
 }
 
+- (void)shareExportAt:(NSURL *)url anchor:(CGRect)anchor {
+    if (!self.viewIfLoaded.window) {
+        [NSFileManager.defaultManager removeItemAtURL:[url URLByDeletingLastPathComponent] error:nil];
+        return;
+    }
+    UIActivityViewController *activity = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
+    activity.popoverPresentationController.sourceView = self.view;
+    activity.popoverPresentationController.sourceRect = anchor;
+    activity.completionWithItemsHandler = ^(__unused UIActivityType type, __unused BOOL completed,
+                                            __unused NSArray *items, __unused NSError *error) {
+        [NSFileManager.defaultManager removeItemAtURL:[url URLByDeletingLastPathComponent] error:nil];
+    };
+    [self presentViewController:activity animated:YES completion:nil];
+}
+
 - (void)exportFrom:(UITableViewCell *)cell {
     CGRect anchor = [self.view convertRect:cell.bounds fromView:cell];
     self.busy = YES;
     [self.tableView reloadData];
-    NSDictionary *settings = self.values;
+    NSString *status = nil;
+    NSDictionary *saved = WTReadSettingsWithStatus(&status);
+    NSDictionary *settings = [status isEqual:@"ok"] ? saved : self.values;
     BOOL fonts = self.includeFonts, sounds = self.includeSounds;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSError *error = nil;
-        NSURL *url = WTExportBackup(settings, fonts, sounds, &error);
+        NSUInteger missingCount = 0;
+        NSURL *url = WTExportBackup(settings, fonts, sounds, &missingCount, &error);
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = NO;
             [self.tableView reloadData];
@@ -297,15 +357,23 @@ static NSMutableDictionary *WTStageBackup(NSURL *url, NSDictionary *current, NSM
                 [NSFileManager.defaultManager removeItemAtURL:[url URLByDeletingLastPathComponent] error:NULL];
                 return;
             }
-            UIActivityViewController *activity = [[UIActivityViewController alloc] initWithActivityItems:@[url]
-                                                                                   applicationActivities:nil];
-            activity.popoverPresentationController.sourceView = self.view;
-            activity.popoverPresentationController.sourceRect = anchor;
-            activity.completionWithItemsHandler = ^(__unused UIActivityType type, __unused BOOL completed,
-                                                    __unused NSArray *items, __unused NSError *activityError) {
-                [NSFileManager.defaultManager removeItemAtURL:[url URLByDeletingLastPathComponent] error:NULL];
-            };
-            [self presentViewController:activity animated:YES completion:nil];
+            if (!missingCount) { [self shareExportAt:url anchor:anchor]; return; }
+            NSString *message = [NSString stringWithFormat:@"%lu 个素材文件已缺失。继续会导出配置和其余可用素材。", (unsigned long)missingCount];
+            UIAlertController *warning = [UIAlertController alertControllerWithTitle:@"部分素材缺失" message:message
+                                                                    preferredStyle:UIAlertControllerStyleAlert];
+            [warning addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
+                [NSFileManager.defaultManager removeItemAtURL:[url URLByDeletingLastPathComponent] error:nil];
+            }]];
+            [warning addAction:[UIAlertAction actionWithTitle:@"继续导出" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    id<UIViewControllerTransitionCoordinator> transition = self.presentedViewController.transitionCoordinator;
+                    BOOL scheduled = [transition animateAlongsideTransition:nil completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) {
+                        [self shareExportAt:url anchor:anchor];
+                    }];
+                    if (!scheduled) [self shareExportAt:url anchor:anchor];
+                });
+            }]];
+            [self presentViewController:warning animated:YES completion:nil];
         });
     });
 }

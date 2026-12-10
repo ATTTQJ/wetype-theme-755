@@ -93,12 +93,13 @@ NSDictionary *WTKeyAppearanceCatalog(void) {
     return url ? [NSDictionary dictionaryWithContentsOfURL:url] ?: @{} : @{};
 }
 
-void WTKeyPublishAppearanceCatalog(NSString *panel, NSDictionary *keys, NSDictionary *colors) {
+void WTKeyPublishAppearanceCatalog(NSString *panel, NSDictionary *keys, NSDictionary *colors,
+                                   NSDictionary *frames, CGFloat aspect) {
     if (!panel.length || !keys.count || keys.count > 96) return;
     static NSMutableDictionary *catalog;
     if (!catalog) catalog = [WTKeyAppearanceCatalog() mutableCopy];
     if (!catalog[panel] && catalog.count >= 48) return;
-    NSDictionary *entry = @{@"keys":keys, @"colors":colors ?: @{}};
+    NSDictionary *entry = @{@"keys":keys, @"colors":colors ?: @{}, @"frames":frames, @"aspect":@(aspect)};
     if ([catalog[panel] isEqual:entry]) return;
     NSURL *url = WTKeyAppearanceCatalogURL();
     if (!url) return;

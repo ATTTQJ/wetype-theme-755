@@ -142,7 +142,7 @@
     [tableView deselectRowAtIndexPath:path animated:YES];
     if (!self.icons && path.section == 2) {
         UIViewController *page = nil;
-        if (path.row == 1) page = WTKeyAppearanceList(self.save);
+        if (path.row == 1) page = WTKeyAppearancePreview(self.save);
         if (path.row == 3) page = WTLayoutShadowSettings(nil, self.save);
         if (page) [self.navigationController pushViewController:page animated:YES];
         return;

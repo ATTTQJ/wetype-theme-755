@@ -51,12 +51,17 @@ NSArray<NSDictionary *> *WTAssetLibrary(NSDictionary *settings, WTAssetKind kind
     return assets;
 }
 
-static NSString *WTPostScriptName(NSData *data) {
-    if (!data.length) return nil;
+static CGFontRef WTCreateGraphicsFont(NSData *data) CF_RETURNS_RETAINED {
+    if (!data.length) return NULL;
     CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
-    if (!provider) return nil;
+    if (!provider) return NULL;
     CGFontRef font = CGFontCreateWithDataProvider(provider);
     CGDataProviderRelease(provider);
+    return font;
+}
+
+static NSString *WTPostScriptName(NSData *data) {
+    CGFontRef font = WTCreateGraphicsFont(data);
     if (!font) return nil;
     NSString *name = CFBridgingRelease(CGFontCopyPostScriptName(font));
     CGFontRelease(font);
@@ -149,7 +154,9 @@ NSDictionary *WTImportThemeAsset(NSURL *source, WTAssetKind kind, NSError **erro
     NSString *filename = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:
                           kind == WTAssetIcon ? @"png" : extension];
     NSURL *destination = [directory URLByAppendingPathComponent:filename];
-    if (![data writeToURL:destination options:NSDataWritingAtomic error:error]) return nil;
+    NSDataWritingOptions options = NSDataWritingAtomic;
+    if (font || sound) options |= NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication;
+    if (![data writeToURL:destination options:options error:error]) return nil;
     return @{@"file":filename, @"name":source.lastPathComponent ?: filename,
              @"postScript":postScript ?: @""};
 }
@@ -158,42 +165,64 @@ UIFont *WTThemeFont(NSDictionary *settings, UIFont *base) {
     if (![base isKindOfClass:UIFont.class]) return base;
     NSDictionary *asset = settings[WTFontAsset];
     NSURL *url = WTAssetURL(asset);
-    NSString *name = url ? asset[@"postScript"] : nil;
     UIFont *fallback = WTFontWithChoice(base, [settings[WTFont] integerValue]);
     static NSURL *attempted;
-    static NSURL *registered;
     static NSString *attemptedRevision;
-    static NSString *attemptedName;
-    static BOOL canUseFont;
+    static NSString *registeredName;
+    static CGFontRef registeredFont;
+    static NSTimeInterval retryAfter;
     NSString *revision = settings[WTRevision] ?: @"";
-    if (![name isKindOfClass:NSString.class] || !name.length) {
+    BOOL newFile = (attempted || url) && ![attempted isEqual:url];
+    if (newFile && registeredFont) {
+        CTFontManagerUnregisterGraphicsFont(registeredFont, NULL);
+        CGFontRelease(registeredFont);
+        registeredFont = NULL;
+        registeredName = nil;
+    }
+    if (!url) {
+        attempted = nil;
         if (asset.count && ![attemptedRevision isEqual:revision]) {
             WTLog(@"custom font asset metadata or shared container unavailable");
             attemptedRevision = [revision copy];
         }
         return fallback;
     }
-    BOOL newFile = ![attempted isEqual:url] || ![attemptedName isEqual:name];
-    if (newFile || (!canUseFont && ![attemptedRevision isEqual:revision])) {
-        if (registered && newFile) {
-            CTFontManagerUnregisterFontsForURL((__bridge CFURLRef)registered, kCTFontManagerScopeProcess, NULL);
-            registered = nil;
-        }
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (newFile || (!registeredName && (![attemptedRevision isEqual:revision] || (retryAfter && now >= retryAfter)))) {
         attempted = [url copy];
-        attemptedName = [name copy];
         attemptedRevision = [revision copy];
-        canUseFont = NO;
-        if (![NSFileManager.defaultManager isReadableFileAtPath:url.path]) {
-            WTLog(@"custom font file unreadable; using built-in selection");
+        retryAfter = 0;
+        NSError *readError = nil;
+        NSNumber *size = nil;
+        BOOL bounded = [url getResourceValue:&size forKey:NSURLFileSizeKey error:&readError] &&
+                       size.unsignedLongLongValue <= 32 * 1024 * 1024;
+        NSData *data = bounded ? [NSData dataWithContentsOfURL:url options:0 error:&readError] : nil;
+        if (!data.length || data.length > 32 * 1024 * 1024) {
+            if (readError.code == NSFileReadNoPermissionError && [readError.domain isEqual:NSCocoaErrorDomain]) retryAfter = now + 15;
+            WTLog(@"custom font read failed domain=%@ code=%ld", readError.domain ?: @"file-size", (long)readError.code);
+            return fallback;
+        }
+        CGFontRef font = WTCreateGraphicsFont(data);
+        NSString *name = font ? CFBridgingRelease(CGFontCopyPostScriptName(font)) : nil;
+        if (!name.length) {
+            if (font) CGFontRelease(font);
+            WTLog(@"custom font data is invalid");
             return fallback;
         }
         CFErrorRef registrationError = NULL;
-        BOOL loaded = CTFontManagerRegisterFontsForURL((__bridge CFURLRef)url, kCTFontManagerScopeProcess,
-                                                       &registrationError);
-        if (loaded) registered = attempted;
-        canUseFont = [UIFont fontWithName:name size:base.pointSize] != nil;
+        BOOL loaded = CTFontManagerRegisterGraphicsFont(font, &registrationError);
+        if (loaded) registeredFont = font;
+        else CGFontRelease(font);
+        BOOL canUseFont = loaded && [UIFont fontWithName:name size:base.pointSize] != nil;
+        if (canUseFont) registeredName = name;
         NSError *error = CFBridgingRelease(registrationError);
-        WTLog(@"custom font registered=%d usable=%d status=%ld", loaded, canUseFont, (long)error.code);
+        WTLog(@"custom font memory registered=%d usable=%d bytes=%lu status=%ld", loaded, canUseFont,
+              (unsigned long)data.length, (long)error.code);
+        if (loaded && !canUseFont) {
+            CTFontManagerUnregisterGraphicsFont(registeredFont, NULL);
+            CGFontRelease(registeredFont);
+            registeredFont = NULL;
+        }
         if (canUseFont) {
             CTFontRef face = CTFontCreateWithName((__bridge CFStringRef)name, base.pointSize, NULL);
             if (face) {
@@ -207,7 +236,7 @@ UIFont *WTThemeFont(NSDictionary *settings, UIFont *base) {
             }
         }
     }
-    return canUseFont ? ([UIFont fontWithName:name size:base.pointSize] ?: fallback) : fallback;
+    return registeredName ? ([UIFont fontWithName:registeredName size:base.pointSize] ?: fallback) : fallback;
 }
 
 UIImage *WTThemeImage(NSDictionary *settings, NSString *slot) {

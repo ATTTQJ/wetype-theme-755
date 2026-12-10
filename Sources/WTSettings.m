@@ -31,7 +31,7 @@
 
 - (void)addPreviewButtonToPage:(UIViewController *)page {
     UINavigationItem *item = page.navigationItem;
-    if (!item || item.leftBarButtonItem.target == self) return;
+    if (!item || item.leftBarButtonItem.target == self || WTPageUsesEmbeddedKeyboardPreview(page)) return;
     item.backButtonDisplayMode = UINavigationItemBackButtonDisplayModeMinimal;
     item.leftItemsSupplementBackButton = YES;
     UIBarButtonItem *button = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"keyboard"]
@@ -61,7 +61,7 @@
 
 - (BOOL)showKeyboardPreview {
     UIViewController *page = self.topViewController;
-    if (!page.viewIfLoaded.window || self.presentedViewController) return NO;
+    if (!page.viewIfLoaded.window || self.presentedViewController || WTPageUsesEmbeddedKeyboardPreview(page)) return NO;
     if (self.previewItem == page.navigationItem) return [self focusPreviewField];
     [self hideKeyboardPreview];
 
@@ -354,7 +354,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return WTSettingsSectionCount; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@4, @10, @2, @1, @5, @2][section] integerValue];
+    return [@[@4, @9, @2, @1, @5, @2][section] integerValue];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -370,7 +370,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 - (NSArray<NSString *> *)optionsForKey:(NSString *)key {
     if ([key isEqualToString:WTPalette]) return @[@"石墨", @"雾蓝", @"松绿", @"输入法默认", @"雾面蓝灰"];
     if ([key isEqualToString:WTFont]) return @[@"输入法默认", @"系统中等", @"系统圆体"];
-    return @[@"原有图标", @"系统符号"];
+    return @[];
 }
 
 - (UISwitch *)switchForKey:(NSString *)key title:(NSString *)title {
@@ -446,11 +446,10 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
         ]];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
     } else if (path.section == WTSettingsSectionKeys) {
-        cell.textLabel.text = @[@"键盘字体", @"键帽字号", @"回车键", @"图标预设", @"键帽图标", @"功能键配色", @"空格键内容", @"按键布局"][path.row - 2];
+        cell.textLabel.text = @[@"键盘字体", @"键帽字号", @"回车键", @"键帽图标", @"功能键配色", @"空格键内容", @"按键布局"][path.row - 2];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         if (path.row == 2) cell.detailTextLabel.text = self.values[WTFontAsset][@"name"] ?:
             [self optionsForKey:WTFont][[self.values[WTFont] integerValue]];
-        if (path.row == 5) cell.detailTextLabel.text = [self optionsForKey:WTIcons][[self.values[WTIcons] integerValue]];
     } else if (path.section == WTSettingsSectionBars) {
         cell.textLabel.text = path.row == 0 ? @"工具栏与 Logo" : @"候选字与候选栏";
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -685,11 +684,10 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
             case 2: detail = WTAssetSettingsController(WTAssetFont, self.values, save); break;
             case 3: detail = WTContentSettingsController(@"glyphs", self.values, save); break;
             case 4: detail = WTContentSettingsController(@"return", self.values, save); break;
-            case 5: [self choosePreset:WTIcons from:cell]; break;
-            case 6: detail = WTDetailsController(@"keys", self.values, save); break;
-            case 7: detail = WTElementSettingsController(@"keys", self.values, save); break;
-            case 8: detail = WTContentSettingsController(@"space", self.values, save); break;
-            case 9: detail = [WTKeyLayoutPage new]; break;
+            case 5: detail = WTDetailsController(@"keys", self.values, save); break;
+            case 6: detail = WTElementSettingsController(@"keys", self.values, save); break;
+            case 7: detail = WTContentSettingsController(@"space", self.values, save); break;
+            case 8: detail = [WTKeyLayoutPage new]; break;
         }
     } else if (path.section == WTSettingsSectionBars) {
         detail = WTElementSettingsController(path.row == 0 ? @"toolbar" : @"candidate", self.values, save);

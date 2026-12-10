@@ -55,6 +55,16 @@ int main(void) {
                   "reject invalid shadow values and default legacy backup fields");
         NSString *colorKey = WTIndividualKeyColorKey(@"8", @"70:a", YES, @"pressed");
         NSDictionary *colors = @{colorKey:@[@1, @0, @0, @0]};
+        WTRequire([WTResourceKeyID(@"70:[KEY_a]") isEqual:@"ini:A"] && [WTResourceKeyID(@"[KEY_:]") isEqual:@"ini::"],
+                  "match native key aliases without dropping punctuation");
+        NSString *previewColor = WTIndividualKeyColorKey(@"8", @"ini:A", YES, @"pressed");
+        NSDictionary *offlineColors = @{previewColor:@[@1, @0, @0, @0]};
+        WTRequire([WTIndividualKeyColorStorageKey(offlineColors, @"8", @"70:a", YES, @"pressed") isEqual:previewColor],
+                  "apply a style set before the native panel was opened");
+        WTRequire([WTIndividualKeyColorStorageKey(colors, @"8", @"70:a", YES, @"pressed") isEqual:colorKey],
+                  "preserve an existing exact key style");
+        WTRequire([WTKeyShadowStorageKey(@{@"ini:A":@{@"shadow":shadow}}, @"70:a") isEqual:@"ini:A"],
+                  "resolve a preview shadow on the native key");
         for (NSNumber *includeFonts in @[@NO, @YES]) {
             for (NSNumber *includeSounds in @[@NO, @YES]) {
                 NSDictionary *backup = @{@"schema":@1, @"includesFonts":includeFonts, @"includesSounds":includeSounds,
