@@ -18,6 +18,12 @@ jobs:
           xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -framework Foundation \
             Sources/WTAppGroupResolver.m scripts/test-app-groups.m -o "$test_dir/test-app-groups"
           "$test_dir/test-app-groups"
+      - name: Test key layout settings
+        run: |
+          test_dir=$(mktemp -d)
+          xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -framework Foundation -framework CoreGraphics \
+            Sources/WTKeyLayoutModel.m scripts/test-key-layout.m -o "$test_dir/test-key-layout"
+          "$test_dir/test-key-layout"
       - name: Build for iPhone
         run: bash scripts/build.sh
       - name: Upload theme dylibs

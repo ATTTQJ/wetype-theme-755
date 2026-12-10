@@ -1,47 +1,7 @@
 #import "WTKeyLayout.h"
 #import "WTAppGroupResolver.h"
 #import "WTTheme.h"
-#import <math.h>
 #import <notify.h>
-
-NSString *const WTKeyLayouts = @"keyLayouts";
-
-CGRect WTKeyLayoutRect(id value) {
-    if (![value isKindOfClass:NSArray.class] || [value count] != 4) return CGRectNull;
-    CGFloat number[4];
-    for (NSUInteger index = 0; index < 4; index++) {
-        id part = value[index];
-        if (![part isKindOfClass:NSNumber.class] || !isfinite([part doubleValue])) return CGRectNull;
-        number[index] = [part doubleValue];
-    }
-    if (number[0] < 0 || number[1] < 0 || number[2] < .01 || number[3] < .01 ||
-        number[0] + number[2] > 1.00001 || number[1] + number[3] > 1.00001) return CGRectNull;
-    return CGRectMake(number[0], number[1], number[2], number[3]);
-}
-
-NSArray<NSNumber *> *WTKeyLayoutRectValues(CGRect rect) {
-    return @[@(rect.origin.x), @(rect.origin.y), @(rect.size.width), @(rect.size.height)];
-}
-
-NSDictionary *WTValidatedKeyLayouts(id value) {
-    if (![value isKindOfClass:NSDictionary.class]) return @{};
-    NSMutableDictionary *panels = [NSMutableDictionary new];
-    for (id panel in value) {
-        if (panels.count >= 48) break;
-        if (![panel isKindOfClass:NSString.class] || ![panel length] || [panel length] > 32) continue;
-        id contents = value[panel];
-        if (![contents isKindOfClass:NSDictionary.class]) continue;
-        NSMutableDictionary *keys = [NSMutableDictionary new];
-        for (id key in contents) {
-            if (keys.count >= 96) break;
-            if (![key isKindOfClass:NSString.class] || ![key length] || [key length] > 96) continue;
-            CGRect rect = WTKeyLayoutRect(contents[key]);
-            if (!CGRectIsNull(rect)) keys[key] = WTKeyLayoutRectValues(rect);
-        }
-        if (keys.count) panels[panel] = [keys copy];
-    }
-    return [panels copy];
-}
 
 static NSURL *WTKeyLayoutSessionURL(void) {
     return [WTContainerURL() URLByAppendingPathComponent:@"WeTypeTheme-LayoutSession.plist"];
@@ -71,4 +31,23 @@ BOOL WTKeyLayoutIsEditing(NSString *bundle) {
     if (![session[@"host"] isEqual:bundle] || ![date isKindOfClass:NSDate.class]) return NO;
     NSTimeInterval age = -date.timeIntervalSinceNow;
     return age >= 0 && age < 30 && [session[@"active"] isEqual:@YES];
+}
+
+static NSURL *WTKeySelectionURL(void) {
+    return [WTContainerURL() URLByAppendingPathComponent:@"WeTypeTheme-LayoutSelection.plist"];
+}
+
+NSDictionary *WTKeyLayoutSelection(void) {
+    NSURL *url = WTKeySelectionURL();
+    if (!url) return nil;
+    NSDictionary *selection = [NSDictionary dictionaryWithContentsOfURL:url];
+    return [selection[@"panel"] isKindOfClass:NSString.class] && [selection[@"key"] isKindOfClass:NSString.class] &&
+        [selection[@"caption"] isKindOfClass:NSString.class] ? selection : nil;
+}
+
+void WTKeyLayoutPublishSelection(NSString *panel, NSString *key, NSString *caption) {
+    NSURL *url = WTKeySelectionURL();
+    if (!url) return;
+    NSDictionary *selection = panel.length && key.length && caption.length ? @{@"panel":panel, @"key":key, @"caption":caption} : @{};
+    [selection writeToURL:url atomically:YES];
 }

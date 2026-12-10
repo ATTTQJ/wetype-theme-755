@@ -95,6 +95,7 @@
 
 - (void)openLayoutEditor {
     NSString *bundle = NSBundle.mainBundle.bundleIdentifier;
+    if (!self.layoutSessionTimer) WTKeyLayoutPublishSelection(nil, nil, nil);
     if (![self showKeyboardPreview] || !WTKeyLayoutSetEditing(YES, bundle)) return;
     [self.layoutSessionTimer invalidate];
     self.layoutSessionTimer = [NSTimer scheduledTimerWithTimeInterval:10 repeats:YES block:^(NSTimer *timer) {
@@ -169,13 +170,16 @@
     UIButton *open = [UIButton buttonWithType:UIButtonTypeSystem];
     [open setTitle:@"打开真键盘布局编辑器" forState:UIControlStateNormal];
     [open addTarget:self action:@selector(openEditor) forControlEvents:UIControlEventTouchUpInside];
+    UIButton *replace = [UIButton buttonWithType:UIButtonTypeSystem];
+    [replace setTitle:@"替换选中键的输入文字" forState:UIControlStateNormal];
+    [replace addTarget:self action:@selector(replaceKeyText) forControlEvents:UIControlEventTouchUpInside];
     UILabel *instructions = [UILabel new];
     instructions.numberOfLines = 0;
     instructions.text = @"切到微信键盘后，点选键帽或拖动它。可以在键区下方改尺寸、换位和重置，切换到试打后验证新布局。";
     instructions.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
     instructions.adjustsFontForContentSizeCategory = YES;
     instructions.textColor = UIColor.secondaryLabelColor;
-    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[instructions, open]];
+    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[instructions, open, replace]];
     content.axis = UILayoutConstraintAxisVertical;
     content.spacing = 12;
     content.translatesAutoresizingMaskIntoConstraints = NO;
@@ -185,12 +189,63 @@
         [content.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
         [content.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
         [content.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:16],
-        [open.heightAnchor constraintGreaterThanOrEqualToConstant:44]
+        [open.heightAnchor constraintGreaterThanOrEqualToConstant:44],
+        [replace.heightAnchor constraintGreaterThanOrEqualToConstant:44]
     ]];
 }
 
 - (void)openEditor {
     [(WTSettingsNavigationController *)self.navigationController openLayoutEditor];
+}
+
+- (void)replaceKeyText {
+    NSDictionary *selection = WTKeyLayoutSelection();
+    if (!selection) {
+        UIAlertController *message = [UIAlertController alertControllerWithTitle:@"请先在真键盘上选一个键"
+            message:nil preferredStyle:UIAlertControllerStyleAlert];
+        [message addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:message animated:YES completion:nil];
+        return;
+    }
+    [(WTSettingsNavigationController *)self.navigationController hideKeyboardPreview];
+    NSString *panel = selection[@"panel"], *key = selection[@"key"];
+    NSDictionary *values = WTReadSettings();
+    UIAlertController *editor = [UIAlertController alertControllerWithTitle:selection[@"caption"]
+        message:@"输入字符、表情或短语。清空后保存可恢复原按键动作。" preferredStyle:UIAlertControllerStyleAlert];
+    [editor addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"新输入内容";
+        field.text = values[WTKeyReplacementText][panel][key];
+    }];
+    [editor addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak UIAlertController *weakEditor = editor;
+    __weak WTKeyLayoutPage *weakPage = self;
+    [editor addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        NSString *text = weakEditor.textFields.firstObject.text ?: @"";
+        NSMutableDictionary *settings = [WTReadSettings() mutableCopy];
+        NSMutableDictionary *panels = [settings[WTKeyReplacementText] mutableCopy];
+        NSMutableDictionary *keys = [panels[panel] mutableCopy] ?: [NSMutableDictionary new];
+        if (text.length) keys[key] = text;
+        else [keys removeObjectForKey:key];
+        if (keys.count) panels[panel] = keys;
+        else [panels removeObjectForKey:panel];
+        NSError *error = nil;
+        NSDictionary *validated = WTValidatedKeyReplacementText(panels);
+        if ([validated isEqual:panels]) {
+            settings[WTKeyReplacementText] = validated;
+            settings[WTRevision] = NSUUID.UUID.UUIDString;
+            settings[WTLiveApply] = @YES;
+            if (WTSaveSettings(settings, &error)) {
+                WTRequestReload();
+                return;
+            }
+        }
+        UIAlertController *message = [UIAlertController alertControllerWithTitle:@"替换未保存"
+            message:error.localizedDescription ?: @"请输入 64 个 UTF-16 代码单元以内的单行文字。"
+            preferredStyle:UIAlertControllerStyleAlert];
+        [message addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakPage presentViewController:message animated:YES completion:nil]; });
+    }]];
+    [self presentViewController:editor animated:YES completion:nil];
 }
 
 @end
@@ -236,8 +291,13 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    NSDictionary *storedLayouts = WTReadSettings()[WTKeyLayouts];
-    if (!self.shapeSaveTimer && storedLayouts) self.values[WTKeyLayouts] = storedLayouts;
+    if (!self.shapeSaveTimer) {
+        NSString *status = nil;
+        NSDictionary *current = WTReadSettingsWithStatus(&status);
+        if (![status isEqual:@"ok"]) return;
+        self.values[WTKeyLayouts] = current[WTKeyLayouts];
+        self.values[WTKeyReplacementText] = current[WTKeyReplacementText];
+    }
 }
 
 - (void)dealloc {

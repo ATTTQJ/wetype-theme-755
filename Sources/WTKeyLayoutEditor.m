@@ -10,6 +10,7 @@
 @property(nonatomic, copy) NSDictionary<NSString *, UIView *> *views;
 @property(nonatomic, copy) NSDictionary<NSString *, NSValue *> *nativeFrames;
 @property(nonatomic, copy) NSDictionary<NSString *, NSValue *> *appliedFrames;
+@property(nonatomic, copy) NSDictionary<NSString *, UIButton *> *replacementButtons;
 @end
 
 @implementation WTNativePanelKeys
@@ -45,9 +46,13 @@
 @property(nonatomic) BOOL resizing;
 @property(nonatomic) BOOL moved;
 - (void)refresh;
+- (void)finishDrag:(BOOL)save;
 @end
 
 static NSDictionary *WTLayouts;
+static NSDictionary *WTReplacementTexts;
+static NSDictionary *WTLayoutThemeSettings;
+static __weak UIInputViewController *WTLayoutController;
 static __weak UIView *WTEditorRoot;
 static WTKeyInspector *WTInspector;
 static BOOL WTEditing;
@@ -161,10 +166,46 @@ static void WTInvalidateNativeHitMap(UIView *panel) {
         ((void (*)(id, SEL))objc_msgSend)(layout, selector);
 }
 
+static void WTApplyReplacementButtons(UIView *panel, WTNativePanelKeys *state) {
+    NSDictionary *texts = WTReplacementTexts[state.identifier];
+    NSMutableDictionary *buttons = [NSMutableDictionary new];
+    for (NSString *key in texts) {
+        UIView *view = state.views[key];
+        if (!view) continue;
+        NSString *text = texts[key];
+        UIButton *button = state.replacementButtons[key];
+        if (!button || ![button.currentTitle isEqual:text]) {
+            [button removeFromSuperview];
+            button = [UIButton buttonWithType:UIButtonTypeSystem primaryAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
+                [WTLayoutController.textDocumentProxy insertText:text];
+            }]];
+            [button setTitle:text forState:UIControlStateNormal];
+            button.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+            button.titleLabel.adjustsFontSizeToFitWidth = YES;
+            button.titleLabel.minimumScaleFactor = .6;
+            button.accessibilityLabel = text;
+        }
+        UIColor *fill = WTObject(view, NSSelectorFromString(@"backgroundColorForCurrentState"));
+        UIColor *tint = WTObject(view, NSSelectorFromString(@"tintColorForCurrentState"));
+        UIFont *font = WTObject(view, NSSelectorFromString(@"mainTextFontForCurrentState"));
+        button.backgroundColor = [fill isKindOfClass:UIColor.class] && CGColorGetAlpha(fill.CGColor) >= .99 ? fill : UIColor.secondarySystemBackgroundColor;
+        if ([tint isKindOfClass:UIColor.class]) [button setTitleColor:tint forState:UIControlStateNormal];
+        button.titleLabel.font = WTThemeFont(WTLayoutThemeSettings, [font isKindOfClass:UIFont.class] ? font : [UIFont systemFontOfSize:18]);
+        button.layer.cornerRadius = [WTLayoutThemeSettings[WTEnabled] boolValue] ? [WTLayoutThemeSettings[WTRadius] doubleValue] : 5;
+        button.frame = view.frame;
+        if (button.superview != panel) [panel addSubview:button];
+        buttons[key] = button;
+    }
+    for (NSString *key in state.replacementButtons) {
+        if (!buttons[key]) [state.replacementButtons[key] removeFromSuperview];
+    }
+    state.replacementButtons = buttons;
+}
+
 static void WTApplyPanelFrames(UIView *panel) {
     WTNativePanelKeys *state = objc_getAssociatedObject(panel, &WTPanelStateKey);
     if (!state) return;
-    NSDictionary *frames = WTResolveFrames(panel, state, WTLayouts[state.identifier]) ?: state.nativeFrames;
+    NSDictionary<NSString *, NSValue *> *frames = WTResolveFrames(panel, state, WTLayouts[state.identifier]) ?: state.nativeFrames;
     NSMutableDictionary *applied = [NSMutableDictionary new];
     BOOL changed = NO;
     for (NSString *key in state.views) {
@@ -178,9 +219,10 @@ static void WTApplyPanelFrames(UIView *panel) {
     }
     state.appliedFrames = applied;
     if (changed) WTInvalidateNativeHitMap(panel);
+    WTApplyReplacementButtons(panel, state);
 }
 
-static BOOL WTSavePanelFrames(UIView *panel, NSDictionary *layout) {
+static BOOL WTSavePanelChanges(UIView *panel, NSDictionary *layout, BOOL resetText, NSString *resetKey) {
     WTNativePanelKeys *state = objc_getAssociatedObject(panel, &WTPanelStateKey);
     if (!state || !WTResolveFrames(panel, state, layout)) {
         WTInspector.status.text = @"按键重叠、越界或尺寸太小";
@@ -196,6 +238,18 @@ static BOOL WTSavePanelFrames(UIView *panel, NSDictionary *layout) {
         return NO;
     }
     settings[WTKeyLayouts] = validated;
+    if (resetText) {
+        NSMutableDictionary *texts = [settings[WTKeyReplacementText] mutableCopy];
+        if (resetKey) {
+            NSMutableDictionary *keys = [texts[state.identifier] mutableCopy];
+            [keys removeObjectForKey:resetKey];
+            if (keys.count) texts[state.identifier] = keys;
+            else [texts removeObjectForKey:state.identifier];
+        } else {
+            [texts removeObjectForKey:state.identifier];
+        }
+        settings[WTKeyReplacementText] = texts;
+    }
     settings[WTRevision] = NSUUID.UUID.UUIDString;
     settings[WTLiveApply] = @YES;
     NSError *error = nil;
@@ -204,9 +258,14 @@ static BOOL WTSavePanelFrames(UIView *panel, NSDictionary *layout) {
         return NO;
     }
     WTLayouts = validated;
+    WTReplacementTexts = settings[WTKeyReplacementText];
     WTApplyPanelFrames(panel);
     WTRequestReload();
     return YES;
+}
+
+static BOOL WTSavePanelFrames(UIView *panel, NSDictionary *layout) {
+    return WTSavePanelChanges(panel, layout, NO, nil);
 }
 
 static BOOL WTSaveKeyFrame(UIView *panel, NSString *key, CGRect frame) {
@@ -289,6 +348,8 @@ static UIButton *WTInspectorButton(NSString *title, id owner, SEL action) {
     }
     self.panel = panel;
     self.selectedKey = key;
+    WTNativePanelKeys *state = objc_getAssociatedObject(panel, &WTPanelStateKey);
+    WTKeyLayoutPublishSelection(state.identifier, key, key ? WTLayoutKeyCaption(state.views[key]) : nil);
     [self refresh];
 }
 
@@ -334,7 +395,7 @@ static UIButton *WTInspectorButton(NSString *title, id owner, SEL action) {
     if (!state || !self.selectedKey) return;
     NSMutableDictionary *layout = [WTLayouts[state.identifier] mutableCopy] ?: [NSMutableDictionary new];
     [layout removeObjectForKey:self.selectedKey];
-    if (WTSavePanelFrames(self.panel, layout)) {
+    if (WTSavePanelChanges(self.panel, layout, YES, self.selectedKey)) {
         self.swapping = NO;
         [self refresh];
         [objc_getAssociatedObject(self.panel, &WTSelectionViewKey) refresh];
@@ -342,7 +403,7 @@ static UIButton *WTInspectorButton(NSString *title, id owner, SEL action) {
 }
 
 - (void)resetLayout {
-    if (WTSavePanelFrames(self.panel, @{})) {
+    if (WTSavePanelChanges(self.panel, @{}, YES, nil)) {
         self.swapping = NO;
         [self refresh];
         [objc_getAssociatedObject(self.panel, &WTSelectionViewKey) refresh];
@@ -489,6 +550,8 @@ static UIButton *WTInspectorButton(NSString *title, id owner, SEL action) {
         frame.origin.y = MIN(CGRectGetMaxY(bounds) - frame.size.height, MAX(CGRectGetMinY(bounds), frame.origin.y + now.y - before.y));
     }
     self.draggedKey.frame = frame;
+    WTNativePanelKeys *state = objc_getAssociatedObject(self.panel, &WTPanelStateKey);
+    state.replacementButtons[WTInspector.selectedKey].frame = frame;
     self.moved = YES;
     [WTInspector refresh];
     [self refresh];
@@ -502,6 +565,8 @@ static UIButton *WTInspectorButton(NSString *title, id owner, SEL action) {
     self.draggedKey = nil;
     self.resizing = NO;
     if (!self.moved || !save || WTSaveKeyFrame(self.panel, WTInspector.selectedKey, end)) [WTInspector refresh];
+    WTNativePanelKeys *state = objc_getAssociatedObject(self.panel, &WTPanelStateKey);
+    if (WTInspector.selectedKey) state.replacementButtons[WTInspector.selectedKey].frame = key.frame;
     [self refresh];
 }
 
@@ -519,8 +584,9 @@ static void WTLayoutPanel(UIView *panel, SEL selector) {
         if (CGRectEqualToRect(view.frame, previous.appliedFrames[key].CGRectValue)) view.frame = previous.nativeFrames[key].CGRectValue;
     }
     WTNativePanelLayout(panel, selector);
-    if (!WTEditing && !WTLayouts.count) {
+    if (!WTEditing && !WTLayouts.count && !WTReplacementTexts.count) {
         if (previous.appliedFrames.count) WTInvalidateNativeHitMap(panel);
+        [previous.replacementButtons.allValues makeObjectsPerformSelector:@selector(removeFromSuperview)];
         objc_setAssociatedObject(panel, &WTPanelStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         overlay.hidden = YES;
         return;
@@ -529,6 +595,7 @@ static void WTLayoutPanel(UIView *panel, SEL selector) {
     NSInteger kind = WTIntegerProperty(layout, NSSelectorFromString(@"panelType"));
     NSDictionary *keys = WTEditableKeys(panel);
     if (!WTNativeKeyAtPoint || kind == NSNotFound || !keys.count || CGRectIsEmpty(panel.bounds)) {
+        [previous.replacementButtons.allValues makeObjectsPerformSelector:@selector(removeFromSuperview)];
         objc_setAssociatedObject(panel, &WTPanelStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         overlay.hidden = YES;
         return;
@@ -536,6 +603,7 @@ static void WTLayoutPanel(UIView *panel, SEL selector) {
     WTNativePanelKeys *state = [WTNativePanelKeys new];
     state.identifier = [NSString stringWithFormat:@"%ld", (long)kind];
     state.views = keys;
+    state.replacementButtons = previous.replacementButtons;
     NSMutableDictionary *frames = [NSMutableDictionary new];
     for (NSString *key in keys) frames[key] = [NSValue valueWithCGRect:[keys[key] frame]];
     state.nativeFrames = frames;
@@ -560,19 +628,28 @@ static UIView *WTPanelHit(UIView *panel, SEL selector, CGPoint point, UIEvent *e
         UIView *view = [overlay hitTest:[overlay convertPoint:point fromView:panel] withEvent:event];
         if (view) return view;
     }
+    WTNativePanelKeys *state = objc_getAssociatedObject(panel, &WTPanelStateKey);
+    if (panel.userInteractionEnabled && !panel.hidden && panel.alpha >= .05 && [panel pointInside:point withEvent:event]) {
+        for (UIButton *button in state.replacementButtons.allValues) {
+            UIView *hit = [button hitTest:[button convertPoint:point fromView:panel] withEvent:event];
+            if (hit) return hit;
+        }
+    }
     return WTNativePanelHit(panel, selector, point, event);
 }
 
 static UIView *WTLayoutHit(id layout, SEL selector, CGPoint point, UIEvent *event) {
     UIView *panel = WTObject(layout, NSSelectorFromString(@"layoutDelegate"));
     WTNativePanelKeys *state = objc_getAssociatedObject(panel, &WTPanelStateKey);
-    if (!state.appliedFrames.count) return WTNativeKeyAtPoint(layout, selector, point, event);
+    if (!state.appliedFrames.count && !state.replacementButtons.count) return WTNativeKeyAtPoint(layout, selector, point, event);
     for (NSString *key in state.appliedFrames) {
         UIView *view = state.views[key];
-        if (!view.hidden && view.userInteractionEnabled && CGRectContainsPoint(view.frame, point)) return view;
+        if (!view.hidden && view.userInteractionEnabled && CGRectContainsPoint(view.frame, point))
+            return state.replacementButtons[key] ? nil : view;
     }
     UIView *native = WTNativeKeyAtPoint(layout, selector, point, event);
     NSString *key = WTLayoutKeyID(native);
+    if (key && state.replacementButtons[key]) return nil;
     return key && state.appliedFrames[key] && !CGRectContainsPoint(native.frame, point) ? nil : native;
 }
 
@@ -607,6 +684,9 @@ static void WTRefreshPanels(UIView *view) {
 void WTCloseKeyLayoutEditor(void) {
     WTEditing = NO;
     UIView *root = WTEditorRoot;
+    WTKeySelectionView *overlay = objc_getAssociatedObject(WTInspector.panel, &WTSelectionViewKey);
+    [overlay finishDrag:NO];
+    overlay.hidden = YES;
     if (WTInspector && WTObject(root, NSSelectorFromString(@"debugAccessoryView")) == WTInspector)
         WTSetInspector(root, nil);
     WTInspector = nil;
@@ -619,8 +699,11 @@ void WTUpdateKeyLayoutEditor(UIViewController *controller, UIView *input, NSDict
     Class rootClass = NSClassFromString(@"WBRootInputView");
     while (root && ![root isKindOfClass:rootClass]) root = root.superview;
     if (root != WTEditorRoot) WTCloseKeyLayoutEditor();
-    BOOL changed = ![WTLayouts isEqual:settings[WTKeyLayouts]];
+    BOOL changed = ![WTLayouts isEqual:settings[WTKeyLayouts]] || ![WTReplacementTexts isEqual:settings[WTKeyReplacementText]];
     WTLayouts = settings[WTKeyLayouts];
+    WTReplacementTexts = settings[WTKeyReplacementText];
+    WTLayoutThemeSettings = settings;
+    WTLayoutController = [controller isKindOfClass:UIInputViewController.class] ? (UIInputViewController *)controller : nil;
     WTEditorRoot = root;
     if (!editing && WTInspector) {
         WTCloseKeyLayoutEditor();
