@@ -1,4 +1,4 @@
-# 微信输入法主题插件 0.3.7
+# 微信输入法主题插件 0.3.8
 
 目标版本为微信输入法 4.0.2，构建号 755。主程序和键盘扩展使用同一个主题库。设置从主程序写入两端共同签名的 App Group，键盘每次出现时读取。
 
@@ -14,7 +14,7 @@
 
 | 文件 | 加载目标 |
 | --- | --- |
-| `WeTypeTheme-App.dylib` | 主程序 `wxkb` |
+| `WeTypeTheme.dylib` | 主程序 `wxkb`，LCSign 可选「通过 LoadControl」 |
 | `WeTypeTheme-Keyboard.dylib` | 键盘 `wxkb_plugin.appex` |
 | `WeTypeTheme-Share.dylib` | 分享 `WXKBShareExtension.appex` |
 | `WeTypeTheme-Action.dylib` | 操作 `WXKBActionExtension.appex` |
@@ -47,7 +47,7 @@
 
 将本目录作为 GitHub 仓库根目录，在 **Actions → Build WeType Theme → Run workflow** 中直接构建。工作流在 GitHub 的 macOS runner 使用 iPhoneOS SDK 编译 arm64 dylib，构建无需提供组名。
 
-Artifacts 中的 `WeTypeTheme-4.0.2-755-arm64` 包含通用版、各目标独立版和 `SHA256.txt`。签名和打包在本机进行，使用主程序与扩展各自匹配的描述文件。
+Artifacts 中的 `WeTypeTheme-4.0.2-755-arm64` 包含各目标独立版、`WeTypeTheme-Universal.dylib` 和 `SHA256.txt`。在 LCSign 中分别设置主程序和键盘目标时，使用表中的两份独立版。签名和打包在本机进行，使用主程序与扩展各自匹配的描述文件。
 
 ## 验收
 
@@ -55,4 +55,4 @@ Artifacts 中的 `WeTypeTheme-4.0.2-755-arm64` 包含通用版、各目标独立
 - 同一库由主程序和 `wxkb_plugin.appex` 使用后，能从主界面打开「键盘外观」。关闭再打开设置页仍保留所选项目。
 - 打开候选栏，键入拼音并点选首项和其他候选字，确认文字进入试打框。放大字号后检查选中框、滑动与展开。切出键盘再切回，检查 26 键和九宫格的圆角与间距、深浅色、删除按下态、大小写三态、表情和中英切换，最后检查语音录制、剪贴板和设置关闭后的恢复。
 - 如果设置页提示共享容器不可用，查看诊断里的 `no_common_signed_group`、`signed_groups_unreadable` 或 `shared_group_unavailable`，分别核对共同签名组、可读性和系统容器访问状态。真机分别验证冷启动、键盘设置同步、分享和操作扩展、小组件。
-- 入口未显示时，在 iOS 控制台按 `WeTypeTheme 0.3.7` 筛选，确认有 `loaded in wxkb`、`window observers installed` 和 `settings entry attached`。这些消息分别对应识别主程序、注册窗口回调、添加按钮。
+- 入口未显示时，在 iOS 控制台按 `WeTypeTheme 0.3.8` 筛选，确认有 `loaded in wxkb`、`window observers installed` 和 `settings entry attached`。这些消息分别对应识别主程序、注册窗口回调、添加按钮。

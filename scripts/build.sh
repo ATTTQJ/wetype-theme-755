@@ -11,6 +11,7 @@ appearance=(Sources/WTAppearanceDefaults.m Sources/WTAssets.m Sources/WTSound.m)
 app=(Sources/WTAssetSettings.m Sources/WTBackup.m Sources/WTColorSettings.m Sources/WTContentSettings.m
      Sources/WTDetails.m Sources/WTElementSettings.m Sources/WTSettings.m)
 keyboard=(Sources/WTKeyboard.m Sources/WTKeyLayoutEditor.m)
+libraries=()
 
 build_theme() {
   local name="$1" target="$2"
@@ -27,13 +28,14 @@ build_theme() {
   xcrun lipo "$output" -verify_arch arm64
   xcrun otool -hv "$output" | grep -q DYLIB
   xcrun otool -D "$output" | grep -Fxq "@rpath/$name.dylib"
+  libraries+=("$name.dylib")
 }
 
-build_theme WeTypeTheme WT_TARGET_UNIVERSAL "${appearance[@]}" "${app[@]}" "${keyboard[@]}"
-build_theme WeTypeTheme-App WT_TARGET_APP "${appearance[@]}" "${app[@]}"
+build_theme WeTypeTheme WT_TARGET_APP "${appearance[@]}" "${app[@]}"
 build_theme WeTypeTheme-Keyboard WT_TARGET_KEYBOARD "${appearance[@]}" "${keyboard[@]}"
+build_theme WeTypeTheme-Universal WT_TARGET_UNIVERSAL "${appearance[@]}" "${app[@]}" "${keyboard[@]}"
 build_theme WeTypeTheme-Share WT_TARGET_SHARE
 build_theme WeTypeTheme-Action WT_TARGET_ACTION
 build_theme WeTypeTheme-Widget WT_TARGET_WIDGET
 build_theme WeTypeTheme-VoiceWidget WT_TARGET_VOICE_WIDGET
-(cd dist && shasum -a 256 WeTypeTheme*.dylib > SHA256.txt)
+(cd dist && shasum -a 256 "${libraries[@]}" > SHA256.txt)
