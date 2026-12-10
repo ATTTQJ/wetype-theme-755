@@ -51,7 +51,7 @@ NSArray<NSDictionary *> *WTAssetLibrary(NSDictionary *settings, WTAssetKind kind
     return assets;
 }
 
-static CGFontRef WTCreateGraphicsFont(NSData *data) CF_RETURNS_RETAINED {
+static CGFontRef WTCreateGraphicsFont(NSData *data) {
     if (!data.length) return NULL;
     CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
     if (!provider) return NULL;
@@ -193,11 +193,14 @@ UIFont *WTThemeFont(NSDictionary *settings, UIFont *base) {
         attemptedRevision = [revision copy];
         retryAfter = 0;
         NSError *readError = nil;
-        NSNumber *size = nil;
-        BOOL bounded = [url getResourceValue:&size forKey:NSURLFileSizeKey error:&readError] &&
-                       size.unsignedLongLongValue <= 32 * 1024 * 1024;
-        NSData *data = bounded ? [NSData dataWithContentsOfURL:url options:0 error:&readError] : nil;
-        if (!data.length || data.length > 32 * 1024 * 1024) {
+        const NSUInteger maximum = 32 * 1024 * 1024;
+        NSFileHandle *file = [NSFileHandle fileHandleForReadingFromURL:url error:&readError];
+        unsigned long long length = 0;
+        BOOL bounded = [file seekToEndReturningOffset:&length error:&readError] && length > 0 && length <= maximum;
+        NSData *data = bounded && [file seekToOffset:0 error:&readError] ?
+            [file readDataUpToLength:(NSUInteger)length + 1 error:&readError] : nil;
+        [file closeAndReturnError:nil];
+        if (!data.length || data.length != length) {
             if (readError.code == NSFileReadNoPermissionError && [readError.domain isEqual:NSCocoaErrorDomain]) retryAfter = now + 15;
             WTLog(@"custom font read failed domain=%@ code=%ld", readError.domain ?: @"file-size", (long)readError.code);
             return fallback;

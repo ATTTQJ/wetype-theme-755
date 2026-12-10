@@ -459,6 +459,11 @@ static void WTApplyPanelFrames(UIView *panel) {
     for (NSString *key in state.views) {
         NSString *resource = WTResourceKeyID(key);
         NSString *caption = resource.length > 4 ? [resource substringFromIndex:4] : nil;
+        if (caption.length == 1 && [caption characterAtIndex:0] >= 'A' && [caption characterAtIndex:0] <= 'Z') {
+            id title = WTObject(state.views[key], NSSelectorFromString(@"mainTextForCurrentState"));
+            if ([title isKindOfClass:NSString.class] && [title length] == 1 && [title caseInsensitiveCompare:caption] == NSOrderedSame)
+                caption = title;
+        }
         CGRect visible = CGRectIntersection(frames[key].CGRectValue, panel.bounds);
         if (!caption.length || caption.length > 64 || CGRectIsEmpty(visible)) continue;
         CGRect normalized = WTLayoutNormalize(visible, panel.bounds);

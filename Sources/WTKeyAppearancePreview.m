@@ -306,7 +306,9 @@ static UIColor *WTPreviewColor(NSDictionary *settings, NSString *panel, NSString
         NSMutableDictionary *labels = [observed[@"keys"] mutableCopy];
         for (NSString *key in observed[@"frames"]) {
             NSString *caption = reference[@"keys"][key];
-            if (caption.length) labels[key] = caption;
+            NSString *visible = labels[key];
+            if (caption.length && !(visible.length == 1 && [visible caseInsensitiveCompare:caption] == NSOrderedSame))
+                labels[key] = caption;
         }
         display[@"keys"] = labels;
         self.display = display;
@@ -365,15 +367,23 @@ static UIColor *WTPreviewColor(NSDictionary *settings, NSString *panel, NSString
             glyph.contentMode = UIViewContentModeScaleAspectFit;
             glyph.userInteractionEnabled = NO;
             [button addSubview:glyph];
+            NSNumber *size = WTElementMetric(self.settings, iconSlot, @"iconSize");
+            NSLayoutConstraint *height = size ? [glyph.heightAnchor constraintEqualToConstant:size.doubleValue] :
+                                               [glyph.heightAnchor constraintEqualToAnchor:button.heightAnchor multiplier:.44];
+            height.priority = UILayoutPriorityDefaultHigh;
             [NSLayoutConstraint activateConstraints:@[
                 [glyph.centerXAnchor constraintEqualToAnchor:button.centerXAnchor],
                 [glyph.centerYAnchor constraintEqualToAnchor:button.centerYAnchor],
-                [glyph.heightAnchor constraintEqualToAnchor:button.heightAnchor multiplier:.44],
+                [glyph.heightAnchor constraintLessThanOrEqualToAnchor:button.heightAnchor multiplier:.84], height,
                 [glyph.widthAnchor constraintEqualToAnchor:button.widthAnchor multiplier:.59]
             ]];
         } else {
             [button setTitle:text.length ? text : caption forState:UIControlStateNormal];
-            button.titleLabel.font = WTThemeFont(self.settings, [UIFont systemFontOfSize:caption.length > 2 ? 13 : 18 weight:UIFontWeightMedium]);
+            NSString *role = WTKeySwapRole(key);
+            NSString *glyph = role.length == 1 ? @"glyph.letter" : slot && ![slot isEqual:@"comma"] ? nil : @"glyph.symbol";
+            NSNumber *size = glyph ? WTElementMetric(self.settings, glyph, @"textSize") : nil;
+            button.titleLabel.font = WTThemeFont(self.settings,
+                [UIFont systemFontOfSize:size ? size.doubleValue : caption.length > 2 ? 13 : 18 weight:UIFontWeightMedium]);
             button.titleLabel.adjustsFontSizeToFitWidth = YES;
             button.titleLabel.minimumScaleFactor = .55;
         }
