@@ -233,7 +233,7 @@ static NSMutableDictionary *WTStageBackup(NSURL *url, NSDictionary *current, NSM
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return section == 0 ? @"主题外观、按键布局、替换文字、颜色历史、收藏和自定义图标会备份。字体和音效可分别选择。"
+    return section == 0 ? @"主题外观、按键布局、替换动作、阴影、颜色历史、收藏和自定义图标会备份。字体和音效可分别选择。"
                         : @"恢复会应用备份中的外观。未包含的字体或音效会保留本机设置。";
 }
 

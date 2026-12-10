@@ -51,3 +51,35 @@ void WTKeyLayoutPublishSelection(NSString *panel, NSString *key, NSString *capti
     NSDictionary *selection = panel.length && key.length && caption.length ? @{@"panel":panel, @"key":key, @"caption":caption} : @{};
     [selection writeToURL:url atomically:YES];
 }
+
+static NSURL *WTKeyLayoutCatalogURL(void) {
+    return [WTContainerURL() URLByAppendingPathComponent:@"WeTypeTheme-KeyCatalog.plist"];
+}
+
+NSDictionary<NSString *, NSString *> *WTKeyLayoutCatalog(void) {
+    NSURL *url = WTKeyLayoutCatalogURL();
+    if (!url) return @{};
+    NSDictionary *contents = [NSDictionary dictionaryWithContentsOfURL:url];
+    NSMutableDictionary *catalog = [NSMutableDictionary new];
+    for (id key in contents) {
+        if (catalog.count >= 512) break;
+        id text = contents[key];
+        if ([key isKindOfClass:NSString.class] && [key length] && [key length] <= 96 &&
+            [text isKindOfClass:NSString.class] && [text length] && [text length] <= 64) catalog[key] = text;
+    }
+    return catalog;
+}
+
+void WTKeyLayoutPublishCatalog(NSDictionary<NSString *, NSString *> *keys) {
+    static NSMutableDictionary *catalog;
+    if (!catalog) catalog = [WTKeyLayoutCatalog() mutableCopy];
+    BOOL changed = NO;
+    for (NSString *key in keys) {
+        if (!catalog[key] && catalog.count < 512 && key.length <= 96 && [keys[key] length] <= 64) {
+            catalog[key] = keys[key];
+            changed = YES;
+        }
+    }
+    NSURL *url = changed ? WTKeyLayoutCatalogURL() : nil;
+    if (url && ![catalog writeToURL:url atomically:YES]) catalog = nil;
+}

@@ -9,7 +9,7 @@ common=(Sources/WTTheme.m Sources/WTAppGroupCompatibility.m Sources/WTAppGroupRe
         Sources/WTKeyLayout.m Sources/WTKeyLayoutModel.m)
 appearance=(Sources/WTAppearanceDefaults.m Sources/WTAssets.m Sources/WTSound.m)
 app=(Sources/WTAssetSettings.m Sources/WTBackup.m Sources/WTColorSettings.m Sources/WTContentSettings.m
-     Sources/WTDetails.m Sources/WTElementSettings.m Sources/WTSettings.m)
+     Sources/WTDetails.m Sources/WTElementSettings.m Sources/WTSettings.m Sources/WTKeyLayoutSettings.m)
 keyboard=(Sources/WTKeyboard.m Sources/WTKeyLayoutEditor.m)
 libraries=()
 

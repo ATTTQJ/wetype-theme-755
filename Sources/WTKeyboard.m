@@ -43,6 +43,7 @@ static CGFloat (*WTOriginalItemRadius)(id, SEL);
 static void (*WTOriginalSetTitle)(id, SEL, NSString *);
 static void (*WTOriginalSetUpTitle)(id, SEL, NSString *);
 static id (*WTOriginalTint)(id, SEL);
+static id (*WTOriginalKeyShadowColor)(id, SEL);
 static id (*WTOriginalSubTint)(id, SEL);
 static void (*WTOriginalButtonLayout)(UIView *, SEL);
 static void (*WTOriginalToolLayout)(UIView *, SEL);
@@ -164,6 +165,10 @@ static UIColor *WTKeyFillOverride(id key) {
 
 static UIColor *WTBackground(id key, SEL selector) {
     return WTKeyFillOverride(key) ?: WTOriginalBackground(key, selector);
+}
+
+static UIColor *WTKeyShadowColor(UIView *key, SEL selector) {
+    return WTHasCustomKeyShadow(key) ? UIColor.clearColor : WTOriginalKeyShadowColor(key, selector);
 }
 
 static UIImage *WTForeground(id key, SEL selector) {
@@ -470,10 +475,14 @@ static void WTKeyLayout(id key, SEL selector) {
     CGFloat gap = WTOn() ? [WTCurrent[WTGap] doubleValue] : 0;
     if (gap == 0) {
         if (mask && layer.mask == mask) layer.mask = nil;
+        WTDecorateLayoutKey(key);
         return;
     }
     if ((layer.mask && layer.mask != mask) || CGRectGetWidth(layer.bounds) < 12 ||
-        CGRectGetHeight(layer.bounds) < 12) return;
+        CGRectGetHeight(layer.bounds) < 12) {
+        WTDecorateLayoutKey(key);
+        return;
+    }
     if (!mask) {
         mask = [CAShapeLayer layer];
         objc_setAssociatedObject(layer, &WTMaskKey, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -486,6 +495,7 @@ static void WTKeyLayout(id key, SEL selector) {
                            cornerRadius:[WTCurrent[WTRadius] doubleValue]].CGPath;
     layer.mask = mask;
     [CATransaction commit];
+    WTDecorateLayoutKey(key);
 }
 
 static NSString *WTToolbarSlot(UIButton *button) {
@@ -1534,6 +1544,8 @@ void WTInstallKeyboardTheme(void) {
                                                             (IMP)WTKeyLayout, 'v', 2);
     WTOriginalBackground = (id (*)(id, SEL))WTReplaceMethod(key, NSSelectorFromString(@"backgroundColorForCurrentState"),
                                                            (IMP)WTBackground, '@', 2);
+    WTOriginalKeyShadowColor = (id (*)(id, SEL))WTReplaceMethod(key, NSSelectorFromString(@"shadowColorForCurrentState"),
+                                                              (IMP)WTKeyShadowColor, '@', 2);
     WTOriginalTint = (id (*)(id, SEL))WTReplaceMethod(key, NSSelectorFromString(@"tintColorForCurrentState"),
                                                      (IMP)WTTextTint, '@', 2);
     WTOriginalSubTint = (id (*)(id, SEL))WTReplaceMethod(key, NSSelectorFromString(@"subTintColorForCurrentState"),
