@@ -18,13 +18,38 @@ jobs:
           xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -framework Foundation \
             Sources/WTAppGroupResolver.m scripts/test-app-groups.m -o "$test_dir/test-app-groups"
           "$test_dir/test-app-groups"
+      - name: Test key layout settings
+        run: |
+          test_dir=$(mktemp -d)
+          xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -framework Foundation -framework CoreGraphics \
+            Sources/WTKeyLayoutModel.m scripts/test-key-layout.m -o "$test_dir/test-key-layout"
+          "$test_dir/test-key-layout"
+      - name: Test caption font references
+        run: |
+          test_dir=$(mktemp -d)
+          xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -framework Foundation \
+            Sources/WTCaptionFont.m scripts/test-caption-fonts.m -o "$test_dir/test-caption-fonts"
+          "$test_dir/test-caption-fonts"
+      - name: Test theme backup and restore
+        run: |
+          test_dir=$(mktemp -d)
+          xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -framework Foundation -framework CoreGraphics \
+            Sources/WTThemeModel.m Sources/WTAssetStore.m Sources/WTBackupArchive.m Sources/WTKeyLayoutModel.m \
+            Sources/WTCaptionFont.m scripts/test-backup.m -o "$test_dir/test-backup"
+          "$test_dir/test-backup"
+      - name: Test native settings file reads
+        run: |
+          test_dir=$(mktemp -d)
+          xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -framework Foundation \
+            Sources/WTNativeSettingsFile.m scripts/test-native-settings-file.m -o "$test_dir/test-native-settings-file"
+          "$test_dir/test-native-settings-file"
       - name: Build for iPhone
         run: bash scripts/build.sh
-      - name: Upload theme dylib
+      - name: Upload theme dylibs
         uses: actions/upload-artifact@v4
         with:
           name: WeTypeTheme-4.0.2-755-arm64
           path: |
-            dist/WeTypeTheme.dylib
+            dist/WeTypeTheme*.dylib
             dist/SHA256.txt
           if-no-files-found: error

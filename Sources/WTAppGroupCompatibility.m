@@ -16,7 +16,7 @@ static NSURL *WTNativeContainerURL(NSFileManager *manager, SEL selector, NSStrin
             static atomic_bool recordedPrimary, recordedTransfer;
             atomic_bool *recorded = primary ? &recordedPrimary : &recordedTransfer;
             if (!atomic_exchange_explicit(recorded, true, memory_order_relaxed))
-                WTLog(@"native %@ container resolved via %@", primary ? @"primary" : @"transfer", WTReplacementAppGroup);
+                WTLog(@"原生 %@ 容器已通过 %@ 打开", primary ? @"primary" : @"transfer", WTReplacementAppGroup);
             return authorized;
         }
     }

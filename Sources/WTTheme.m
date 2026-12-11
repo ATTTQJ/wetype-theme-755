@@ -1,5 +1,7 @@
 #import "WTTheme.h"
 #import "WTAppGroupResolver.h"
+#import "WTTarget.h"
+#import "WTKeyLayout.h"
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <math.h>
@@ -8,47 +10,14 @@
 #import <objc/runtime.h>
 #import <uuid/uuid.h>
 
-NSString *const WTVersion = @"0.3.5";
-NSString *const WTEnabled = @"enabled";
-NSString *const WTPalette = @"palette";
-NSString *const WTRadius = @"radius";
-NSString *const WTGap = @"gap";
-NSString *const WTFont = @"font";
-NSString *const WTIcons = @"icons";
-NSString *const WTAutoReload = @"autoReload";
-NSString *const WTCustomColors = @"customColors";
-NSString *const WTFontAsset = @"fontAsset";
-NSString *const WTIconAssets = @"iconAssets";
-NSString *const WTAudioAsset = @"audioAsset";
-NSString *const WTReturnMode = @"returnMode";
-NSString *const WTReturnText = @"returnText";
-NSString *const WTReturnStatesKey = @"returnStates";
-NSString *const WTLogoKey = @"logoStyle";
-NSString *const WTCandidateBackgroundVisible = @"candidateVisible";
-NSString *const WTToolbarBackgroundVisible = @"toolbarBackgroundVisible";
-NSString *const WTSpaceKey = @"spaceStyle";
-NSString *const WTFontLibrary = @"fontLibrary";
-NSString *const WTAudioLibrary = @"audioLibrary";
-NSString *const WTRevision = @"revision";
-NSString *const WTLiveApply = @"applyWhileVisible";
-
+NSString *const WTVersion = @"0.3.24";
 NSString *WTReloadNotificationName(void) {
     NSString *group = WTResolvedAppGroup();
     return group ? [@"com.wetype-theme.appearance.reload." stringByAppendingString:group] : nil;
 }
 
-NSString *WTPreviewNotificationName(void) {
-    NSString *group = WTResolvedAppGroup();
-    return group ? [@"com.wetype-theme.preview.open." stringByAppendingString:group] : nil;
-}
-
 NSString *WTAcknowledgementName(NSString *revision) {
     return [WTReloadNotificationName() stringByAppendingFormat:@".applied.%@", revision];
-}
-
-NSDictionary *WTDefaults(void) {
-    return @{WTEnabled:@NO, WTPalette:@(WTPaletteOriginal), WTRadius:@9, WTGap:@0, WTFont:@0, WTIcons:@0,
-             WTAutoReload:@YES, WTCustomColors:@{}, WTFontAsset:@{}, WTIconAssets:@{}, WTAudioAsset:@{}, WTReturnMode:@(WTReturnOriginal), WTReturnText:@"", @"elementMetrics":@{}, WTReturnStatesKey:@{}, WTLogoKey:@{}, WTCandidateBackgroundVisible:@YES, WTToolbarBackgroundVisible:@YES, WTSpaceKey:@{}, WTFontLibrary:@[], WTAudioLibrary:@[], @"colorHistory":@{}, @"favoriteColors":@[]};
 }
 
 NSURL *WTContainerURL(void) {
@@ -63,34 +32,6 @@ NSURL *WTSettingsURL(void) {
 uint32_t WTRequestReload(void) {
     NSString *name = WTReloadNotificationName();
     return name ? notify_post(name.UTF8String) : NOTIFY_STATUS_INVALID_NAME;
-}
-
-static NSURL *WTPreviewRequestURL(void) {
-    return [WTContainerURL() URLByAppendingPathComponent:@"WeTypeTheme-Preview.plist"];
-}
-
-void WTRequestKeyboardPreview(void) {
-    NSURL *url = WTPreviewRequestURL();
-    if (!url) return;
-    NSDictionary *request = @{@"time":@(NSProcessInfo.processInfo.systemUptime), @"id":NSUUID.UUID.UUIDString,
-                              @"host":NSBundle.mainBundle.bundleIdentifier ?: @""};
-    if ([request writeToURL:url atomically:YES])
-        notify_post(WTPreviewNotificationName().UTF8String);
-}
-
-BOOL WTConsumePreviewRequest(NSString *hostBundleID) {
-    static NSString *last;
-    NSURL *url = WTPreviewRequestURL();
-    if (!url) return NO;
-    NSDictionary *request = [NSDictionary dictionaryWithContentsOfURL:url];
-    NSString *token = request[@"id"];
-    NSNumber *start = request[@"time"];
-    if (hostBundleID.length && ![hostBundleID isEqual:request[@"host"]]) return NO;
-    if (![token isKindOfClass:NSString.class] || [last isEqual:token] || ![start isKindOfClass:NSNumber.class]) return NO;
-    NSTimeInterval age = NSProcessInfo.processInfo.systemUptime - start.doubleValue;
-    if (age < 0 || age > 3) return NO;
-    last = [token copy];
-    return YES;
 }
 
 BOOL WTStoreAvailable(void) {
@@ -124,34 +65,6 @@ NSDictionary *WTReadSettingsWithStatus(NSString **status) {
     return WTValidatedSettings(saved);
 }
 
-NSDictionary *WTValidatedSettings(NSDictionary *saved) {
-    NSMutableDictionary *valid = [WTDefaults() mutableCopy];
-    NSDictionary *maximum = @{WTEnabled:@1, WTPalette:@(WTPaletteMatte), WTRadius:@14, WTGap:@3, WTFont:@2,
-                              WTIcons:@1, WTAutoReload:@1, WTLiveApply:@1, WTReturnMode:@(WTReturnCustomImage), WTCandidateBackgroundVisible:@1, WTToolbarBackgroundVisible:@1};
-    for (NSString *key in maximum) {
-        NSNumber *number = saved[key];
-        if ([number isKindOfClass:NSNumber.class] && isfinite(number.doubleValue) &&
-            number.doubleValue >= 0 && number.doubleValue <= [maximum[key] doubleValue]) {
-            valid[key] = number;
-        }
-    }
-    for (NSString *key in @[WTCustomColors, WTFontAsset, WTIconAssets, WTAudioAsset, @"elementMetrics", WTReturnStatesKey, WTLogoKey, WTSpaceKey, @"colorHistory"]) {
-        if ([saved[key] isKindOfClass:NSDictionary.class]) valid[key] = saved[key];
-    }
-    for (NSString *key in @[@"favoriteColors", WTFontLibrary, WTAudioLibrary]) {
-        if ([saved[key] isKindOfClass:NSArray.class]) valid[key] = saved[key];
-    }
-    NSString *returnText = saved[WTReturnText];
-    if (WTValidCaption(returnText)) {
-        valid[WTReturnText] = returnText;
-    }
-    NSString *revision = saved[WTRevision];
-    if ([revision isKindOfClass:NSString.class] && [[NSUUID alloc] initWithUUIDString:revision]) {
-        valid[WTRevision] = revision;
-    }
-    return [valid copy];
-}
-
 BOOL WTSaveSettings(NSDictionary *settings, NSError **error) {
     NSURL *url = WTSettingsURL();
     if (!url) {
@@ -172,17 +85,10 @@ static UIColor *WTColor(unsigned int rgb) {
 }
 
 UIColor *WTColorFromComponents(id value) {
-    if ([value isKindOfClass:NSArray.class] && [value count] == 4) {
-        NSArray *rgba = value;
-        BOOL valid = YES;
-        for (id component in rgba) {
-            if (![component isKindOfClass:NSNumber.class] || [component doubleValue] < 0 ||
-                [component doubleValue] > 1 || !isfinite([component doubleValue])) valid = NO;
-        }
-        if (valid) return [UIColor colorWithRed:[rgba[0] doubleValue] green:[rgba[1] doubleValue]
-                                          blue:[rgba[2] doubleValue] alpha:[rgba[3] doubleValue]];
-    }
-    return nil;
+    if (!WTValidColorComponents(value)) return nil;
+    NSArray *rgba = value;
+    return [UIColor colorWithRed:[rgba[0] doubleValue] green:[rgba[1] doubleValue]
+                            blue:[rgba[2] doubleValue] alpha:[rgba[3] doubleValue]];
 }
 
 NSString *WTElementColorKey(BOOL dark, NSString *element, NSString *role) {
@@ -222,11 +128,6 @@ NSNumber *WTElementMetric(NSDictionary *settings, NSString *element, NSString *m
     if (![number isKindOfClass:NSNumber.class]) return nil;
     double value = [number doubleValue];
     return isfinite(value) && value >= WTMetricMinimum(metric) && value <= WTMetricMaximum(metric) ? number : nil;
-}
-
-BOOL WTValidCaption(id text) {
-    return [text isKindOfClass:NSString.class] && [text length] > 0 && [text length] <= 64 &&
-           [(NSString *)text rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location == NSNotFound;
 }
 
 NSArray<NSArray<NSString *> *> *WTReturnStates(void) {
@@ -357,26 +258,47 @@ static NSString *WTExecutableUUID(void) {
     return nil;
 }
 
+static int WTExecutableTarget(NSString *identifier) {
+    if ([identifier isEqualToString:@"62ec1123-d4e8-3bb1-8492-d6401f7cb849"]) return WT_TARGET_APP;
+    if ([identifier isEqualToString:@"ad7af39b-5998-3eb3-895e-0cc0d79fa87e"]) return WT_TARGET_KEYBOARD;
+    if ([identifier isEqualToString:@"8f2ecea4-0504-3b85-a39e-b36d8c28d3f5"]) return WT_TARGET_SHARE;
+    if ([identifier isEqualToString:@"e6f4c836-4647-34ae-990a-9571597fa862"]) return WT_TARGET_ACTION;
+    if ([identifier isEqualToString:@"3b90ef0a-6eb0-3f8f-9bb9-c865b9dcd90e"]) return WT_TARGET_WIDGET;
+    if ([identifier isEqualToString:@"7bc8a189-aad3-3277-bb9a-7bad2e94ddac"]) return WT_TARGET_VOICE_WIDGET;
+    return -1;
+}
+
 __attribute__((constructor))
 static void WTInitialize(void) {
     @autoreleasepool {
         NSString *identifier = WTExecutableUUID();
-        BOOL host = [identifier isEqualToString:@"62ec1123-d4e8-3bb1-8492-d6401f7cb849"];
-        BOOL keyboard = [identifier isEqualToString:@"ad7af39b-5998-3eb3-895e-0cc0d79fa87e"];
-        BOOL transfer = [identifier isEqualToString:@"e6f4c836-4647-34ae-990a-9571597fa862"] ||
-                        [identifier isEqualToString:@"8f2ecea4-0504-3b85-a39e-b36d8c28d3f5"];
-        BOOL widget = [identifier isEqualToString:@"7bc8a189-aad3-3277-bb9a-7bad2e94ddac"] ||
-                      [identifier isEqualToString:@"3b90ef0a-6eb0-3f8f-9bb9-c865b9dcd90e"];
-        if (!host && !keyboard && !transfer && !widget) {
+        int target = WTExecutableTarget(identifier);
+        if (target < 0) {
             NSLog(@"[WeTypeTheme %@] unsupported executable UUID: %@", WTVersion, identifier ?: @"unavailable");
             return;
         }
+#if WT_TARGET != WT_TARGET_UNIVERSAL
+        if (target != WT_TARGET) return;
+#endif
 
+        BOOL host = target == WT_TARGET_APP;
+        BOOL keyboard = target == WT_TARGET_KEYBOARD;
+        BOOL transfer = target == WT_TARGET_SHARE || target == WT_TARGET_ACTION;
         BOOL installed = WTInstallAppGroupCompatibility(host || transfer);
         if (host || keyboard) WTStartDiagnostics(keyboard);
-        WTLog(@"%@ shared group=%@ selection=%@ native adapter=%d", NSBundle.mainBundle.executableURL.lastPathComponent,
+        WTLog(@"%@ 共享组=%@ 选组结果=%@ 原生容器适配=%d", NSBundle.mainBundle.executableURL.lastPathComponent,
               WTResolvedAppGroup() ?: @"none", WTAppGroupResolutionStatus(), installed);
-        if (host) WTInstallAppEntry();
-        if (keyboard) WTInstallKeyboardTheme();
+#if WT_BUILD_APP
+        if (host) {
+            WTInstallNativeDiagnostics(NO);
+            WTInstallAppEntry();
+        }
+#endif
+#if WT_BUILD_KEYBOARD
+        if (keyboard) {
+            WTInstallNativeDiagnostics(YES);
+            WTInstallKeyboardTheme();
+        }
+#endif
     }
 }

@@ -79,7 +79,7 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
 
 - (NSArray<NSString *> *)rows {
     if (self.isCaption)
-        return @[@"显示方式", @"文字内容", @"图标来源", @"图标大小", @"文字大小",
+        return @[@"显示方式", @"文字内容", @"文字字体", @"图标来源", @"图标大小", @"文字大小",
                  @"横向位置", @"纵向位置", @"图文间距"];
     if ([self.page isEqual:@"glyphs"]) return @[@"字母键字号", @"数字和符号字号", @"上标字号"];
     return @[@"显示方式", @"文字内容", @"导入图标", @"字体", @"文字大小", @"图标大小"];
@@ -149,8 +149,21 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
     if (self.isCaption) {
         if (row == 0) return self.captionModes[MIN(3, MAX(0, mode))];
         if (row == 1) return prefs[@"text"];
-        if (row == 2) return self.values[WTIconAssets][self.captionIconSlot][@"name"] ?: (self.isLogo ? @"原 Logo" : @"未导入");
-        return [self metricTitle:self.captionMetrics[row - 3] element:self.captionElement];
+        if (row == 2) {
+            if (self.isLogo && WTLogoUsesSystemFont(prefs)) return @"使用系统字体";
+            NSString *file = prefs[WTCaptionFontFile];
+            if (!file) return @"跟随全局字体";
+            for (NSDictionary *asset in WTAssetLibrary(self.values, WTAssetFont)) {
+                if (![asset[@"file"] isEqual:file]) continue;
+                NSURL *url = WTAssetURL(asset);
+                if (url && [NSFileManager.defaultManager isReadableFileAtPath:url.path])
+                    return [asset[@"name"] isKindOfClass:NSString.class] ? asset[@"name"] : file;
+                break;
+            }
+            return @"字体不可用 · 跟随全局";
+        }
+        if (row == 3) return self.values[WTIconAssets][self.captionIconSlot][@"name"] ?: (self.isLogo ? @"原 Logo" : @"未导入");
+        return [self metricTitle:self.captionMetrics[row - 4] element:self.captionElement];
     }
     if (row == 0) return self.returnModes[MIN(2, MAX(0, mode))];
     if (row == 1) return prefs[@"text"];
@@ -204,6 +217,10 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
     } else {
         cell.textLabel.text = self.rows[index.row];
         cell.detailTextLabel.text = [self descriptionForRow:index.row];
+        if (self.isCaption && index.row == 1 && cell.detailTextLabel.text.length) {
+            NSString *styleKey = self.isSpace ? WTSpaceKey : WTLogoKey;
+            cell.detailTextLabel.font = WTThemeCaptionFont(self.values, styleKey, cell.detailTextLabel.font);
+        }
     }
     return cell;
 }
@@ -261,6 +278,33 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
         [self putPreferences:prefs into:next];
         [self apply:next];
     }, nil);
+}
+
+- (void)chooseCaptionFont:(UITableViewCell *)source {
+    NSArray<NSDictionary *> *assets = WTAssetLibrary(self.values, WTAssetFont);
+    NSMutableArray<NSString *> *titles = [NSMutableArray arrayWithObject:@"跟随全局字体"];
+    BOOL logo = self.isLogo;
+    if (logo) [titles addObject:@"使用系统字体"];
+    NSInteger firstLocal = (NSInteger)titles.count;
+    NSMutableArray<NSString *> *files = [NSMutableArray new];
+    for (NSDictionary *asset in assets) {
+        NSString *file = WTValidatedCaptionFontFile(asset[@"file"]);
+        NSURL *url = file ? WTAssetURL(asset) : nil;
+        if (!url || ![NSFileManager.defaultManager isReadableFileAtPath:url.path]) continue;
+        [files addObject:file];
+        NSString *title = [asset[@"name"] isKindOfClass:NSString.class] ? asset[@"name"] : file;
+        [titles addObject:[@"单独使用 · " stringByAppendingString:title]];
+    }
+    [self choose:titles title:files.count ? @"文字字体" : @"可在字体管理导入独立字体" source:source apply:^(NSInteger choice) {
+        NSMutableDictionary *next = [self.values mutableCopy];
+        NSMutableDictionary *prefs = [self.preferences mutableCopy] ?: [NSMutableDictionary new];
+        BOOL local = choice >= firstLocal;
+        prefs[WTCaptionFontFile] = local ? files[choice - firstLocal] : nil;
+        if (local) next[WTFontLibrary] = assets;
+        [self putPreferences:prefs into:next];
+        if (logo) WTSetLogoSystemFont(next, choice == 1);
+        [self apply:next];
+    }];
 }
 
 - (void)chooseMode:(UITableViewCell *)source {
@@ -384,14 +428,16 @@ void WTEditMetric(UIViewController *host, NSString *title, NSString *metric, NSN
     } else if (row == 1) {
         NSInteger mode = [self.preferences[@"mode"] integerValue];
         [self editTextForMode:self.isCaption && mode == 2 ? 2 : 1];
-    } else if (row == 2) {
+    } else if (self.isCaption && row == 2) {
+        [self chooseCaptionFont:cell];
+    } else if (row == (self.isCaption ? 3 : 2)) {
         if (self.state) [self importIcon];
         else [self choose:@[self.isSpace ? @"移除自定义图标" : @"使用原 Logo", @"从文件导入"]
                     title:@"图标来源" source:cell apply:^(NSInteger choice) {
             if (choice == 0) [self saveIcon:nil]; else [self importIcon];
         }];
     } else if (self.isCaption) {
-        [self editSize:self.captionMetrics[row - 3] element:self.captionElement title:self.rows[row]];
+        [self editSize:self.captionMetrics[row - 4] element:self.captionElement title:self.rows[row]];
     } else if (self.state && row == 3) {
         [self choose:self.fontNames title:@"字体" source:cell
                apply:^(NSInteger choice) { [self editPreference:@"font" value:@(choice)]; }];

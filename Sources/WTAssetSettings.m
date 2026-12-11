@@ -14,6 +14,24 @@
 - (NSString *)libraryKey { return self.isSound ? WTAudioLibrary : WTFontLibrary; }
 - (NSArray<NSDictionary *> *)assets { return WTAssetLibrary(self.values, self.kind); }
 
+- (BOOL)assetAvailable:(NSDictionary *)asset error:(NSError **)error {
+    NSURL *url = WTAssetURL(asset);
+    if (!url) return NO;
+    NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:url error:error];
+    [handle closeAndReturnError:nil];
+    return handle != nil;
+}
+
+- (BOOL)assetAvailable:(NSDictionary *)asset { return [self assetAvailable:asset error:nil]; }
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    NSString *status = nil;
+    NSDictionary *saved = WTReadSettingsWithStatus(&status);
+    if ([status isEqual:@"ok"]) self.values = saved;
+    [self.tableView reloadData];
+}
+
 - (NSArray<NSString *> *)presets {
     return self.isSound ? @[@"输入法原声"] : @[@"输入法默认", @"系统中等", @"系统圆体"];
 }
@@ -50,7 +68,10 @@
     NSMutableDictionary *next = [self.values mutableCopy];
     next[self.libraryKey] = [@[asset] arrayByAddingObjectsFromArray:self.assets];
     next[self.assetKey] = asset;
-    if (![self apply:next]) [self showError:@"保存失败" error:nil];
+    if (![self apply:next]) {
+        [NSFileManager.defaultManager removeItemAtURL:WTAssetURL(asset) error:nil];
+        [self showError:@"保存失败" error:nil];
+    }
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
@@ -58,7 +79,7 @@
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return self.presets.count;
     if (section == 1) return self.assets.count;
-    return self.isSound && WTAssetURL(self.values[self.assetKey]) ? 2 : 1;
+    return self.isSound && [self assetAvailable:self.values[self.assetKey]] ? 2 : 1;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -68,21 +89,24 @@
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section != 2) return nil;
     return self.isSound ? @"支持 1 秒以内的 AIFF、WAV、CAF 短音效。键盘播放沿用输入法的按键音开关。"
-                        : @"支持 TTF 和 OTF。导入后可在「已导入」中直接切换。";
+                        : @"支持 TTF 和 OTF。旧文件缺失时可重新导入原文件。";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
-    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     cell.textLabel.adjustsFontForContentSizeCategory = YES;
     NSDictionary *active = self.values[self.assetKey];
     if (path.section == 0) {
         cell.textLabel.text = self.presets[path.row];
-        if (!WTAssetURL(active) && (self.isSound || path.row == [self.values[WTFont] integerValue]))
+        if (![self assetAvailable:active] && (self.isSound || path.row == [self.values[WTFont] integerValue]))
             cell.accessoryType = UITableViewCellAccessoryCheckmark;
     } else if (path.section == 1) {
         NSDictionary *asset = self.assets[path.row];
         cell.textLabel.text = asset[@"name"] ?: asset[@"file"];
-        if ([asset[@"file"] isEqual:active[@"file"]]) cell.accessoryType = UITableViewCellAccessoryCheckmark;
+        if (![self assetAvailable:asset]) {
+            cell.detailTextLabel.text = @"文件不可用 · 左滑移除";
+            cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+        } else if ([asset[@"file"] isEqual:active[@"file"]]) cell.accessoryType = UITableViewCellAccessoryCheckmark;
     } else {
         cell.textLabel.text = path.row == 0 ? @"从文件导入" : @"试听当前音效";
         cell.textLabel.textColor = UIColor.linkColor;
@@ -101,9 +125,58 @@
     NSMutableDictionary *next = [self.values mutableCopy];
     NSArray *assets = self.assets;
     next[self.libraryKey] = assets;
-    next[self.assetKey] = path.section == 1 ? assets[path.row] : @{};
+    NSDictionary *selected = path.section == 1 ? assets[path.row] : @{};
+    NSError *readError = nil;
+    if (path.section == 1 && ![self assetAvailable:selected error:&readError]) {
+        [self showError:self.isSound ? @"无法打开音效文件" : @"无法打开字体文件" error:readError];
+        return;
+    }
+    next[self.assetKey] = selected;
     if (path.section == 0 && !self.isSound) next[WTFont] = @(path.row);
     if (![self apply:next]) [self showError:@"保存失败" error:nil];
+}
+
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)path {
+    if (path.section != 1) return nil;
+    NSDictionary *asset = self.assets[path.row];
+    UIContextualAction *remove = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
+        title:@"删除" handler:^(__unused UIContextualAction *action, __unused UIView *view, void (^completion)(BOOL)) {
+        NSString *filename = asset[@"file"];
+        NSArray *assets = self.assets;
+        NSIndexSet *matching = [assets indexesOfObjectsPassingTest:^BOOL(NSDictionary *entry, NSUInteger idx, BOOL *stop) {
+            (void)idx;
+            (void)stop;
+            return [entry[@"file"] isEqual:filename];
+        }];
+        if (!matching.count) { completion(NO); return; }
+        NSMutableDictionary *next = [self.values mutableCopy];
+        NSMutableArray *remaining = [assets mutableCopy];
+        [remaining removeObjectsAtIndexes:matching];
+        next[self.libraryKey] = remaining;
+        if ([next[self.assetKey][@"file"] isEqual:filename]) {
+            next[self.assetKey] = @{};
+            if (!self.isSound) next[WTFont] = @0;
+        }
+        if (!self.isSound) {
+            WTRewriteCaptionFontReferences(next, ^NSString *(__unused NSString *styleKey, NSString *selected) {
+                return [selected isEqual:filename] ? nil : selected;
+            });
+        }
+        if (![self apply:next]) {
+            completion(NO);
+            [self showError:@"删除设置保存失败" error:nil];
+            return;
+        }
+        completion(YES);
+        NSURL *url = WTAssetURL(asset);
+        NSError *error = nil;
+        if (url && ![NSFileManager.defaultManager removeItemAtURL:url error:&error] &&
+            !([error.domain isEqual:NSCocoaErrorDomain] && (error.code == NSFileNoSuchFileError || error.code == NSFileReadNoSuchFileError)))
+            [self showError:@"已从列表移除，文件清理失败" error:error];
+    }];
+    UISwipeActionsConfiguration *actions = [UISwipeActionsConfiguration configurationWithActions:@[remove]];
+    actions.performsFirstActionWithFullSwipe = NO;
+    return actions;
 }
 @end
 

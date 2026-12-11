@@ -2,6 +2,26 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <CoreText/CoreText.h>
 #import <ImageIO/ImageIO.h>
+#import <errno.h>
+#import <math.h>
+#import <stdatomic.h>
+#import <sys/mman.h>
+
+static NSCache<NSString *, UIImage *> *WTAssetImageCache;
+static NSCache<NSString *, NSNumber *> *WTMissingThemeImages;
+
+@interface WTLoadedThemeFont : NSObject
+@property(nonatomic, strong) UIFont *face;
+@property(nonatomic, strong) NSCache<NSNumber *, UIFont *> *sizes;
+@property(nonatomic, copy) NSString *revision;
+@property(nonatomic) NSTimeInterval retryAfter;
+@end
+
+@implementation WTLoadedThemeFont
+@end
+
+static NSCache<NSString *, WTLoadedThemeFont *> *WTLoadedThemeFonts;
+static atomic_ulong WTFontGeneration;
 
 NSArray<NSArray<NSString *> *> *WTIconSlots(void) {
     return @[
@@ -18,19 +38,6 @@ NSArray<NSArray<NSString *> *> *WTIconSlots(void) {
         @[@"globe", @"键盘内切换键", @"globe"],
         @[@"candidateExpand", @"候选栏展开键", @"chevron.down"],
     ];
-}
-
-static NSURL *WTAssetDirectory(void) {
-    return [WTContainerURL() URLByAppendingPathComponent:@"WeTypeThemeAssets" isDirectory:YES];
-}
-
-NSURL *WTAssetURL(id asset) {
-    if (![asset isKindOfClass:NSDictionary.class]) return nil;
-    id filename = asset[@"file"];
-    if (![filename isKindOfClass:NSString.class] || [filename length] > 48) return nil;
-    if (![[NSUUID alloc] initWithUUIDString:[filename stringByDeletingPathExtension]]) return nil;
-    if (![@[@"png", @"otf", @"ttf", @"aif", @"wav", @"caf"] containsObject:[filename pathExtension]]) return nil;
-    return [WTAssetDirectory() URLByAppendingPathComponent:filename isDirectory:NO];
 }
 
 NSArray<NSDictionary *> *WTAssetLibrary(NSDictionary *settings, WTAssetKind kind) {
@@ -51,12 +58,17 @@ NSArray<NSDictionary *> *WTAssetLibrary(NSDictionary *settings, WTAssetKind kind
     return assets;
 }
 
-static NSString *WTPostScriptName(NSData *data) {
-    if (!data.length) return nil;
+static CGFontRef WTCreateGraphicsFont(NSData *data) {
+    if (!data.length) return NULL;
     CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
-    if (!provider) return nil;
+    if (!provider) return NULL;
     CGFontRef font = CGFontCreateWithDataProvider(provider);
     CGDataProviderRelease(provider);
+    return font;
+}
+
+static NSString *WTPostScriptName(NSData *data) {
+    CGFontRef font = WTCreateGraphicsFont(data);
     if (!font) return nil;
     NSString *name = CFBridgingRelease(CGFontCopyPostScriptName(font));
     CGFontRelease(font);
@@ -149,35 +161,151 @@ NSDictionary *WTImportThemeAsset(NSURL *source, WTAssetKind kind, NSError **erro
     NSString *filename = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:
                           kind == WTAssetIcon ? @"png" : extension];
     NSURL *destination = [directory URLByAppendingPathComponent:filename];
-    if (![data writeToURL:destination options:NSDataWritingAtomic error:error]) return nil;
+    NSDataWritingOptions options = NSDataWritingAtomic;
+    if (font || sound) options |= NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication;
+    if (![data writeToURL:destination options:options error:error]) return nil;
     return @{@"file":filename, @"name":source.lastPathComponent ?: filename,
              @"postScript":postScript ?: @""};
 }
 
+static NSData *WTMapThemeFont(NSURL *url, NSError **error) {
+    NSFileHandle *file = [NSFileHandle fileHandleForReadingFromURL:url error:error];
+    unsigned long long length = 0;
+    const NSUInteger maximum = 32 * 1024 * 1024;
+    if (!file) return nil;
+    if (![file seekToEndReturningOffset:&length error:error]) {
+        [file closeAndReturnError:NULL];
+        return nil;
+    }
+    if (!length || length > maximum) {
+        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:length ? EFBIG : EAGAIN userInfo:nil];
+        [file closeAndReturnError:nil];
+        return nil;
+    }
+
+    // Asset files have unique names and are written atomically before being selected.
+    void *bytes = mmap(NULL, (size_t)length, PROT_READ, MAP_PRIVATE, file.fileDescriptor, 0);
+    int mapError = errno;
+    [file closeAndReturnError:nil];
+    if (bytes == MAP_FAILED) {
+        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:mapError userInfo:nil];
+        return nil;
+    }
+    return [[NSData alloc] initWithBytesNoCopy:bytes length:(NSUInteger)length
+                                 deallocator:^(void *mapped, NSUInteger size) { munmap(mapped, size); }];
+}
+
+static BOOL WTFontNeedsLoad(WTLoadedThemeFont *entry, NSString *revision) {
+    if (entry.face) return NO;
+    if (!entry || ![entry.revision isEqual:revision]) return YES;
+    return entry.retryAfter > 0 && NSProcessInfo.processInfo.systemUptime >= entry.retryAfter;
+}
+
+static WTLoadedThemeFont *WTReadFontEntry(NSString *filename, NSString *revision, NSString *source, CGFloat size) {
+    WTLoadedThemeFont *entry = [WTLoadedThemeFont new];
+    entry.revision = revision;
+    if (!WTValidatedCaptionFontFile(filename)) return entry;
+    NSURL *url = WTAssetURL(@{@"file":filename});
+    NSError *error = nil;
+    NSData *data = url ? WTMapThemeFont(url, &error) : nil;
+    NSString *tag = WTDiagnosticPathTag(filename);
+    if (!data) {
+        BOOL unavailable = !url || ([error.domain isEqual:NSCocoaErrorDomain] &&
+            (error.code == NSFileNoSuchFileError || error.code == NSFileReadNoSuchFileError ||
+             error.code == NSFileReadNoPermissionError)) || ([error.domain isEqual:NSPOSIXErrorDomain] &&
+            (error.code == ENOENT || error.code == EACCES || error.code == EPERM || error.code == ENOMEM || error.code == EAGAIN));
+        if (unavailable) {
+            entry.retryAfter = NSProcessInfo.processInfo.systemUptime + 15;
+            // Let labels with an unchanged appearance stamp retry on their next layout.
+            // The timer only invalidates the stamp. A hidden keyboard performs no file I/O.
+            __weak WTLoadedThemeFont *failed = entry;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                WTLoadedThemeFont *pending = failed;
+                WTLoadedThemeFont *current = [WTLoadedThemeFonts objectForKey:filename];
+                if (!current || current == pending)
+                    atomic_fetch_add_explicit(&WTFontGeneration, 1, memory_order_relaxed);
+            });
+        }
+        WTLog(@"自定义字体读取失败 来源=%@ 素材标记=%@ 版本=%@ 错误域=%@ 错误码=%ld",
+              source, tag, revision, error.domain ?: (url ? @"file-size" : @"container"), (long)error.code);
+        return entry;
+    }
+    CGFontRef graphics = WTCreateGraphicsFont(data);
+    if (graphics) {
+        entry.face = CFBridgingRelease(CTFontCreateWithGraphicsFont(graphics, size, NULL, NULL));
+        CGFontRelease(graphics);
+    }
+    if (entry.face) {
+        entry.sizes = [NSCache new];
+        entry.sizes.countLimit = 8;
+    }
+    WTLog(@"自定义字体读取 %lu 字节，创建字体%@ 来源=%@ 素材标记=%@ 版本=%@",
+          (unsigned long)data.length, entry.face ? @"成功" : @"失败", source, tag, revision);
+    return entry;
+}
+
+static UIFont *WTCustomThemeFont(NSString *filename, NSString *revision, NSString *source, UIFont *base) {
+    if (![filename isKindOfClass:NSString.class] || !filename.length || filename.length > 48) return nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        WTLoadedThemeFonts = [NSCache new];
+        WTLoadedThemeFonts.countLimit = 3;
+    });
+    // Imports and restores assign fresh UUIDs. A cache hit needs neither a URL
+    // nor a lookup of the shared container in the keyboard drawing path.
+    WTLoadedThemeFont *loaded = [WTLoadedThemeFonts objectForKey:filename];
+    if (WTFontNeedsLoad(loaded, revision)) {
+        @synchronized (WTLoadedThemeFonts) {
+            loaded = [WTLoadedThemeFonts objectForKey:filename];
+            if (WTFontNeedsLoad(loaded, revision)) {
+                BOOL retrying = loaded != nil;
+                loaded = WTReadFontEntry(filename, revision, source, base.pointSize);
+                [WTLoadedThemeFonts setObject:loaded forKey:filename];
+                if (retrying && loaded.face) atomic_fetch_add_explicit(&WTFontGeneration, 1, memory_order_relaxed);
+            }
+        }
+    }
+    if (!loaded.face) return nil;
+    if (loaded.face.pointSize == base.pointSize) return loaded.face;
+    NSNumber *pointSize = @(base.pointSize);
+    UIFont *font = [loaded.sizes objectForKey:pointSize];
+    if (font) return font;
+    CTFontRef sized = CTFontCreateCopyWithAttributes((__bridge CTFontRef)loaded.face, base.pointSize, NULL, NULL);
+    font = CFBridgingRelease(sized);
+    if (font) [loaded.sizes setObject:font forKey:pointSize];
+    return font;
+}
+
+NSUInteger WTThemeFontGeneration(void) {
+    return atomic_load_explicit(&WTFontGeneration, memory_order_relaxed);
+}
+
 UIFont *WTThemeFont(NSDictionary *settings, UIFont *base) {
     if (![base isKindOfClass:UIFont.class]) return base;
-    NSDictionary *asset = settings[WTFontAsset];
-    NSURL *url = WTAssetURL(asset);
-    NSString *name = url ? asset[@"postScript"] : nil;
-    if (![name isKindOfClass:NSString.class] || !name.length) {
-        return WTFontWithChoice(base, [settings[WTFont] integerValue]);
-    }
-    static NSURL *attempted;
-    static NSURL *registered;
-    static BOOL canUseFont;
-    if (![attempted isEqual:url]) {
-        if (registered) CTFontManagerUnregisterFontsForURL((__bridge CFURLRef)registered,
-                                                           kCTFontManagerScopeProcess, NULL);
-        attempted = [url copy];
-        CFErrorRef registrationError = NULL;
-        BOOL loaded = CTFontManagerRegisterFontsForURL((__bridge CFURLRef)url, kCTFontManagerScopeProcess,
-                                                       &registrationError);
-        registered = loaded ? attempted : nil;
-        canUseFont = [UIFont fontWithName:name size:base.pointSize] != nil;
-        NSError *error = CFBridgingRelease(registrationError);
-        WTLog(@"custom font registered=%d usable=%d status=%ld", loaded, canUseFont, (long)error.code);
-    }
-    return canUseFont ? ([UIFont fontWithName:name size:base.pointSize] ?: base) : base;
+    return WTCustomThemeFont(settings[WTFontAsset][@"file"], settings[WTRevision] ?: @"", @"全局", base) ?:
+           WTFontWithChoice(base, [settings[WTFont] integerValue]);
+}
+
+UIFont *WTThemeCaptionFont(NSDictionary *settings, NSString *styleKey, UIFont *base) {
+    NSDictionary *style = settings[styleKey];
+    if ([styleKey isEqual:WTLogoKey] && WTLogoUsesSystemFont(style)) return base;
+    NSString *filename = style[WTCaptionFontFile];
+    UIFont *local = WTCustomThemeFont(filename, settings[WTRevision] ?: @"", [styleKey isEqual:WTLogoKey] ? @"Logo" : @"空格", base);
+    return local ?: WTThemeFont(settings, base);
+}
+
+NSUInteger WTImageByteCost(UIImage *image) {
+    if (!image) return 0;
+    CGImageRef pixels = image.CGImage;
+    if (pixels) return CGImageGetBytesPerRow(pixels) * CGImageGetHeight(pixels);
+    return (NSUInteger)ceil(image.size.width * image.scale) * (NSUInteger)ceil(image.size.height * image.scale) * 4;
+}
+
+void WTPurgeAssetCaches(void) {
+    [WTAssetImageCache removeAllObjects];
+    [WTMissingThemeImages removeAllObjects];
+    @synchronized (WTLoadedThemeFonts) { [WTLoadedThemeFonts removeAllObjects]; }
+    atomic_fetch_add_explicit(&WTFontGeneration, 1, memory_order_relaxed);
 }
 
 UIImage *WTThemeImage(NSDictionary *settings, NSString *slot) {
@@ -193,18 +321,28 @@ UIImage *WTThemeImage(NSDictionary *settings, NSString *slot) {
         });
         return blank;
     }
-    NSURL *url = WTAssetURL(asset);
-    if (!url) return nil;
-    static NSCache<NSURL *, UIImage *> *cache;
+    NSString *filename = [asset isKindOfClass:NSDictionary.class] ? asset[@"file"] : nil;
+    if (![filename isKindOfClass:NSString.class] || !filename.length || filename.length > 48) return nil;
     static dispatch_once_t token;
     dispatch_once(&token, ^{
-        cache = [NSCache new];
-        cache.countLimit = 24;
+        WTAssetImageCache = [NSCache new];
+        WTAssetImageCache.countLimit = 24;
+        WTAssetImageCache.totalCostLimit = 3 * 1024 * 1024;
+        WTMissingThemeImages = [NSCache new];
+        WTMissingThemeImages.countLimit = 24;
     });
-    UIImage *image = [cache objectForKey:url];
-    if (!image) {
-        image = [UIImage imageWithContentsOfFile:url.path];
-        if (image) [cache setObject:image forKey:url];
+    UIImage *image = [WTAssetImageCache objectForKey:filename];
+    if (image) return image;
+    NSNumber *retryAfter = [WTMissingThemeImages objectForKey:filename];
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (retryAfter && now < retryAfter.doubleValue) return nil;
+    NSURL *url = WTAssetURL(asset);
+    image = url ? [UIImage imageWithContentsOfFile:url.path] : nil;
+    if (image) {
+        [WTMissingThemeImages removeObjectForKey:filename];
+        [WTAssetImageCache setObject:image forKey:filename cost:WTImageByteCost(image)];
+    } else {
+        [WTMissingThemeImages setObject:@(now + 15) forKey:filename];
     }
     return image;
 }

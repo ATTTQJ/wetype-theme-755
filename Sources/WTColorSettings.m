@@ -41,6 +41,8 @@ static NSString *WTColorLabel(NSArray<NSNumber *> *rgba) {
 @property(nonatomic, copy) NSString *colorKey;
 @property(nonatomic, strong) UIColor *initial;
 @property(nonatomic, copy) BOOL (^save)(NSDictionary *values);
+@property(nonatomic, copy) NSArray *(^readColor)(NSDictionary *values);
+@property(nonatomic, copy) void (^writeColor)(NSMutableDictionary *values, NSArray *color);
 @end
 
 @implementation WTColorSettings
@@ -49,7 +51,9 @@ static NSString *WTColorLabel(NSArray<NSNumber *> *rgba) {
 - (NSArray *)recent { return WTValidColors(self.values[WTRecentColors][self.colorKey ?: WTAllColors]); }
 
 - (NSArray *)currentColor {
-    return self.colorKey ? WTUIColorComponents(WTColorFromComponents(self.values[WTCustomColors][self.colorKey])) : nil;
+    if (!self.colorKey) return nil;
+    NSArray *color = self.readColor ? self.readColor(self.values) : self.values[WTCustomColors][self.colorKey];
+    return WTUIColorComponents(WTColorFromComponents(color));
 }
 
 - (void)apply:(NSDictionary *)next {
@@ -58,12 +62,20 @@ static NSString *WTColorLabel(NSArray<NSNumber *> *rgba) {
     [self.tableView reloadData];
 }
 
-- (void)selectColor:(NSArray *)color {
-    if (!self.colorKey || !color) return;
-    NSMutableDictionary *next = [self.values mutableCopy];
+- (void)writeColor:(NSArray *)color toSettings:(NSMutableDictionary *)next {
+    if (self.writeColor) {
+        self.writeColor(next, color);
+        return;
+    }
     NSMutableDictionary *overrides = [next[WTCustomColors] mutableCopy] ?: [NSMutableDictionary new];
     overrides[self.colorKey] = color;
     next[WTCustomColors] = overrides;
+}
+
+- (void)selectColor:(NSArray *)color {
+    if (!self.colorKey || !color) return;
+    NSMutableDictionary *next = [self.values mutableCopy];
+    [self writeColor:color toSettings:next];
     NSMutableDictionary *history = [next[WTRecentColors] mutableCopy] ?: [NSMutableDictionary new];
     for (NSString *key in @[self.colorKey, WTAllColors])
         history[key] = WTPrependColor(WTValidColors(history[key]), color, 3);
@@ -73,9 +85,7 @@ static NSString *WTColorLabel(NSArray<NSNumber *> *rgba) {
 
 - (void)restoreColor {
     NSMutableDictionary *next = [self.values mutableCopy];
-    NSMutableDictionary *overrides = [next[WTCustomColors] mutableCopy];
-    [overrides removeObjectForKey:self.colorKey];
-    next[WTCustomColors] = overrides ?: @{};
+    [self writeColor:nil toSettings:next];
     [self apply:next];
 }
 
@@ -201,11 +211,19 @@ static NSString *WTColorLabel(NSArray<NSNumber *> *rgba) {
 
 UITableViewController *WTColorController(NSString *title, NSString *key, UIColor *initial,
                                          NSDictionary *settings, BOOL (^save)(NSDictionary *values)) {
+    return WTColorControllerWithStorage(title, key, initial, settings, nil, nil, save);
+}
+
+UITableViewController *WTColorControllerWithStorage(NSString *title, NSString *key, UIColor *initial,
+    NSDictionary *settings, NSArray *(^read)(NSDictionary *), void (^write)(NSMutableDictionary *, NSArray *),
+    BOOL (^save)(NSDictionary *values)) {
     WTColorSettings *controller = [[WTColorSettings alloc] initWithStyle:UITableViewStyleInsetGrouped];
     controller.title = title;
     controller.colorKey = key;
     controller.initial = initial;
     controller.values = settings;
+    controller.readColor = read;
+    controller.writeColor = write;
     controller.save = save;
     return controller;
 }
