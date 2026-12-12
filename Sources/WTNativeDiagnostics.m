@@ -9,6 +9,7 @@
 #import <unistd.h>
 #import <notify.h>
 #import "WTNativeSettingsFile.h"
+#import "WTSettingsFileTrace.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <mach/mach.h>
 
@@ -370,6 +371,7 @@ static void WTInstallKeyboardDiagnosticHooks(void) {
 #endif
 
 void WTInstallNativeDiagnostics(BOOL keyboard) {
+    WTInstallSettingsFileTrace(keyboard);
     Class manager = NSClassFromString(@"WBAppSettingsMgr"), settings = NSClassFromString(@"WBAppSettingsObject");
     SEL flag = NSSelectorFromString(@"boolForKey:"), haptic = NSSelectorFromString(@"hapticLevel");
     Method flagMethod = manager ? class_getInstanceMethod(manager, flag) : NULL;

@@ -2,16 +2,15 @@
 #import "WTCaptionFont.h"
 #import "WTThemeModel.h"
 #import "WTAssetStore.h"
+#import "WTLog.h"
 
 FOUNDATION_EXPORT NSString *WTReloadNotificationName(void);
 
 FOUNDATION_EXPORT NSDictionary *WTReadSettings(void);
 FOUNDATION_EXPORT NSDictionary *WTReadSettingsWithStatus(NSString **status);
 FOUNDATION_EXPORT void WTStartDiagnostics(BOOL keyboard);
-FOUNDATION_EXPORT void WTLog(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
 FOUNDATION_EXPORT BOOL WTDetailedDiagnosticsEnabled(void);
 FOUNDATION_EXPORT void WTTrace(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
-FOUNDATION_EXPORT NSString *WTDiagnosticPathTag(NSString *path);
 FOUNDATION_EXPORT void WTInstallNativeDiagnostics(BOOL keyboard);
 FOUNDATION_EXPORT void WTTraceNativeSettings(NSString *event);
 FOUNDATION_EXPORT NSString *WTNativeSettingsDiagnosticSummary(void);

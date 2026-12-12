@@ -43,6 +43,12 @@ jobs:
           xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -framework Foundation \
             Sources/WTNativeSettingsFile.m scripts/test-native-settings-file.m -o "$test_dir/test-native-settings-file"
           "$test_dir/test-native-settings-file"
+      - name: Test settings file diagnostics
+        run: |
+          test_dir=$(mktemp -d)
+          xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -framework Foundation \
+            Sources/WTSettingsFileTrace.m scripts/test-settings-file-trace.m -o "$test_dir/test-settings-file-trace"
+          "$test_dir/test-settings-file-trace"
       - name: Build for iPhone
         run: bash scripts/build.sh
       - name: Upload theme dylibs
