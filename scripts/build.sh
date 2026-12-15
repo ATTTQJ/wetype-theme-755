@@ -5,7 +5,7 @@ cd "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
 mkdir -p dist
 
-common=(Sources/WTTheme.m Sources/WTThemeModel.m Sources/WTCaptionFont.m Sources/WTAppGroupCompatibility.m Sources/WTAppGroupResolver.m Sources/WTDiagnostics.m
+common=(Sources/WTTheme.m Sources/WTThemeModel.m Sources/WTCaptionFont.m Sources/WTAppGroupCompatibility.m Sources/WTAppGroupResolver.m Sources/WTSharedStorage.m Sources/WTDiagnostics.m
         Sources/WTKeyLayout.m Sources/WTKeyLayoutModel.m)
 appearance=(Sources/WTAssetStore.m Sources/WTAppearanceDefaults.m Sources/WTAssets.m Sources/WTSound.m Sources/WTNativeDiagnostics.m Sources/WTNativeSettingsFile.m Sources/WTSettingsFileTrace.m)
 app=(Sources/WTBackupArchive.m Sources/WTAssetSettings.m Sources/WTBackup.m Sources/WTColorSettings.m Sources/WTContentSettings.m

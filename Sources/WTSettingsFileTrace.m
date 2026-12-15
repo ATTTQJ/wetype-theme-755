@@ -43,6 +43,17 @@ static NSString *WTRefreshTraceRoot(void) {
 static NSString *WTPathRole(NSString *path, NSString *root) {
     if (!root || !path) return nil;
     if ([root isEqual:path]) return @"共享根";
+    NSString *prefix = [root stringByAppendingString:@"/"];
+    if (![path hasPrefix:prefix]) return nil;
+    NSString *relative = [path substringFromIndex:prefix.length];
+    if ([relative isEqual:@"WeTypeThemeAssets"]) return @"素材目录";
+    if ([relative isEqual:@"WeTypeThemeAppearance"]) return @"外观目录";
+    if ([relative hasPrefix:@"WeTypeThemeAssets/"]) {
+        if ([@[@"ttf", @"otf"] containsObject:path.pathExtension]) return @"字体文件";
+        if ([@[@"aif", @"wav", @"caf"] containsObject:path.pathExtension]) return @"音效文件";
+        return [path.pathExtension isEqual:@"png"] ? @"图标文件" : @"其他素材";
+    }
+    if (![relative hasPrefix:@"Users"]) return nil;
     NSString *users = [root stringByAppendingPathComponent:@"Users"];
     if ([users isEqual:path]) return @"Users目录";
     NSString *parent = path.stringByDeletingLastPathComponent;
@@ -66,7 +77,8 @@ static NSString *WTPathState(NSString *path) {
 
 static NSString *WTEndpoint(NSString *path, NSString *root) {
     if (!path) return @"无";
-    NSString *tag = WTDiagnosticPathTag(path);
+    NSString *role = WTPathRole(path, root);
+    NSString *tag = WTDiagnosticPathTag([role hasSuffix:@"文件"] ? path.lastPathComponent : path);
     if ([tag isEqual:@"—"]) {
         // No shared diagnostic session. Correlate paths only within this process.
         static uint8_t key[32];
@@ -78,7 +90,7 @@ static NSString *WTEndpoint(NSString *path, NSString *root) {
         tag = [NSString stringWithFormat:@"进程内-%02x%02x%02x%02x%02x%02x",
                digest[0], digest[1], digest[2], digest[3], digest[4], digest[5]];
     }
-    return [NSString stringWithFormat:@"%@[%@] %@", WTPathRole(path, root) ?: @"其他路径",
+    return [NSString stringWithFormat:@"%@[%@] %@", role ?: @"其他路径",
             tag, WTPathState(path)];
 }
 
@@ -172,9 +184,11 @@ static void WTStartupSnapshot(NSString *phase, NSString *file, BOOL probeOpen) {
         if (fd >= 0) { close(fd); probe = @"成功"; }
         else { int code = errno; probe = [NSString stringWithFormat:@"POSIX:%d", code]; }
     }
-    WTLog(@"settings 冷启动 %@ PID=%d 共享根=%@ Users=%@ 原生用户目录=%@ 原生设置=%@ 范围=%@ 只读打开=%@",
+    WTLog(@"settings 冷启动 %@ PID=%d 共享根=%@ Users=%@ 原生用户目录=%@ 原生设置=%@ 范围=%@ 只读打开=%@ 素材目录=%@ 主题配置=%@",
           phase, getpid(), WTEndpoint(root, root), WTPathState([root stringByAppendingPathComponent:@"Users"]),
-          WTEndpoint(parent, root), WTEndpoint(path, root), WTPathRole(path, root) ?: @"未知或共享目录外", probe);
+          WTEndpoint(parent, root), WTEndpoint(path, root), WTPathRole(path, root) ?: @"未知或共享目录外", probe,
+          WTPathState([root stringByAppendingPathComponent:@"WeTypeThemeAssets"]),
+          WTPathState([root stringByAppendingPathComponent:@"WeTypeTheme-v1.plist"]));
 }
 
 // Preserve init-family ownership across the IMP boundary, including init returning another object.
@@ -219,7 +233,7 @@ void WTInstallSettingsFileTrace(BOOL keyboard) {
             BOOL needsRoot;
             @synchronized (WTTraceLock) { needsRoot = WTTraceRoot == nil; }
             @try {
-                if (keyboard && first) {
+                if (first) {
                     NSString *path = WTTracePath(directory);
                     WTStartupSnapshot(@"首次原生用户目录解析后", [path stringByAppendingPathComponent:@"settings"], NO);
                 } else if (needsRoot) {
@@ -230,12 +244,12 @@ void WTInstallSettingsFileTrace(BOOL keyboard) {
             return directory;
         }));
     }
-    if (!keyboard) return;
+    // Both processes can be first to observe a missing file.
     Method init = class_getInstanceMethod(NSClassFromString(@"WBAppSettingsObject"),
                                           NSSelectorFromString(@"initWithContentsOfFile:dataUpdated:"));
     if (init && !strcmp(method_getTypeEncoding(init), "@32@0:8@16^B24")) {
         WTOriginalInitSettings = (WTInitSettings)method_getImplementation(init);
         method_setImplementation(init, (IMP)WTTraceInitSettings);
     }
-    WTLog(@"settings 冷启动诊断安装 用户目录=%d 首次读取=%d", hasResolver, WTOriginalInitSettings != NULL);
+    WTLog(@"settings 冷启动诊断安装 键盘=%d 用户目录=%d 首次读取=%d", keyboard, hasResolver, WTOriginalInitSettings != NULL);
 }

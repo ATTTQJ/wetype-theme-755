@@ -82,6 +82,12 @@ int main(void) {
               && result && logged(@"replaceItemAtURL:") && [[NSData dataWithContentsOfURL:file] isEqual:bytes], @"replace forwards output URL");
         check([fm removeItemAtURL:user error:NULL] && logged(@"removeItemAtURL:error:") && logged(@"参数1=用户目录"), @"parent removal");
         check(logged(@"栈=") && logged(@"PID=") && !logged(@"hidden-account"), @"attribution without account path");
+        for (NSString *ext in @[@"ttf", @"png", @"caf"]) {
+            NSURL *asset = [root URLByAppendingPathComponent:[@"WeTypeThemeAssets/private-file." stringByAppendingString:ext]];
+            [messages removeAllObjects];
+            [fm removeItemAtURL:asset error:NULL];
+            check(logged(@"操作开始") && logged(@"操作结束") && !logged(@"private-file"), @"asset removal traced privately");
+        }
         check([fm removeItemAtURL:root error:NULL], @"cleanup");
     }
     return 0;

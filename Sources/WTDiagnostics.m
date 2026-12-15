@@ -176,8 +176,11 @@ void WTStartDiagnostics(BOOL keyboard) {
             });
         if (status != NOTIFY_STATUS_OK) WTLog(@"诊断监听状态=%u", status);
     }
-    WTLog(@"已加载到 %@ 共享组=%@ 选组结果=%@ 容器可用=%d", keyboard ? @"wxkb_plugin" : @"wxkb",
-          WTResolvedAppGroup() ?: @"none", WTAppGroupResolutionStatus(), WTStoreAvailable());
+    NSURL *root = WTContainerURL();
+    NSDictionary *info = root ? [NSFileManager.defaultManager attributesOfItemAtPath:root.path error:NULL] : nil;
+    WTLog(@"已加载到 %@ 共享组=%@ 选组结果=%@ 容器可用=%d 独立目录=%@ ino=%@",
+          keyboard ? @"wxkb_plugin" : @"wxkb", WTResolvedAppGroup() ?: @"none",
+          WTAppGroupResolutionStatus(), root != nil, root ? @"Library/Application Support/WeTypeTheme/Primary" : @"不可用", info[NSFileSystemFileNumber]);
 }
 
 static void WTRecordEvent(NSString *event) {

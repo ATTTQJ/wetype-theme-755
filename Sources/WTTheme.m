@@ -10,7 +10,7 @@
 #import <objc/runtime.h>
 #import <uuid/uuid.h>
 
-NSString *const WTVersion = @"0.3.25";
+NSString *const WTVersion = @"0.3.26";
 NSString *WTReloadNotificationName(void) {
     NSString *group = WTResolvedAppGroup();
     return group ? [@"com.wetype-theme.appearance.reload." stringByAppendingString:group] : nil;
@@ -18,11 +18,6 @@ NSString *WTReloadNotificationName(void) {
 
 NSString *WTAcknowledgementName(NSString *revision) {
     return [WTReloadNotificationName() stringByAppendingFormat:@".applied.%@", revision];
-}
-
-NSURL *WTContainerURL(void) {
-    NSString *group = WTResolvedAppGroup();
-    return group ? [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group] : nil;
 }
 
 NSURL *WTSettingsURL(void) {
@@ -259,6 +254,9 @@ static NSString *WTExecutableUUID(void) {
 }
 
 static int WTExecutableTarget(NSString *identifier) {
+    // WeType 4.0.4 (759) changed only the app and keyboard UUIDs.
+    if ([identifier isEqualToString:@"93ee6d0f-8478-3992-b5e8-e3b8aec59e52"]) return WT_TARGET_APP;
+    if ([identifier isEqualToString:@"150bce5f-b44c-3ba2-a19a-c138b984762f"]) return WT_TARGET_KEYBOARD;
     if ([identifier isEqualToString:@"62ec1123-d4e8-3bb1-8492-d6401f7cb849"]) return WT_TARGET_APP;
     if ([identifier isEqualToString:@"ad7af39b-5998-3eb3-895e-0cc0d79fa87e"]) return WT_TARGET_KEYBOARD;
     if ([identifier isEqualToString:@"8f2ecea4-0504-3b85-a39e-b36d8c28d3f5"]) return WT_TARGET_SHARE;

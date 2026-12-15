@@ -1159,7 +1159,18 @@ static UIButton *WTLogoFactory(id factory, SEL selector) {
 
 static void WTToolbarAppearance(id bar, SEL selector) {
     WTOriginalToolbarAppearance(bar, selector);
-    WTToolbarButton(WTObject(bar, NSSelectorFromString(@"voiceInputButton")), @"voice");
+    SEL voiceSelector = NSSelectorFromString(@"voiceInputButton");
+    id voice = WTObject(bar, voiceSelector);
+    if (![bar respondsToSelector:voiceSelector]) {
+        // Build 759 removed the getter. Build 755 queried functions 41 then 1.
+        SEL lookup = NSSelectorFromString(@"buttonWithFunc:");
+        Method method = class_getInstanceMethod(object_getClass(bar), lookup);
+        if (method && !strcmp(method_getTypeEncoding(method), "@24@0:8Q16")) {
+            id (*button)(id, SEL, NSUInteger) = (void *)objc_msgSend;
+            voice = button(bar, lookup, 41) ?: button(bar, lookup, 1);
+        }
+    }
+    WTToolbarButton(voice, @"voice");
     WTToolbarButton(WTObject(bar, NSSelectorFromString(@"pasteboardStayButton")), @"clipboard");
     id items = WTObject(bar, NSSelectorFromString(@"funcButtons"));
     if ([items isKindOfClass:NSDictionary.class]) items = [items allValues];

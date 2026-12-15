@@ -102,6 +102,65 @@ int main(void) {
                   writeToURL:file atomically:YES], @"write malformed DER fixture");
         Require(!WTDeclaredAppGroups(file), @"malformed DER must not fall back to XML");
         [NSFileManager.defaultManager removeItemAtURL:file error:NULL];
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSURL *raw = [NSURL fileURLWithPath:file.path isDirectory:YES];
+        NSURL *user = [raw URLByAppendingPathComponent:@"Users/00000000000000000000000000000000" isDirectory:YES];
+        NSURL *assets = [raw URLByAppendingPathComponent:@"WeTypeThemeAssets" isDirectory:YES];
+        Require([fm createDirectoryAtURL:user withIntermediateDirectories:YES attributes:nil error:NULL] &&
+                [fm createDirectoryAtURL:assets withIntermediateDirectories:YES attributes:nil error:NULL], @"create legacy group");
+        NSArray *files = @[@"Users/00000000000000000000000000000000/settings", @"WeTypeTheme-v1.plist",
+            @"WeTypeThemeAssets/font.ttf", @"WeTypeThemeAssets/click.caf", @"WeTypeThemeAssets/icon.png"];
+        for (NSString *name in files)
+            Require([[name dataUsingEncoding:NSUTF8StringEncoding] writeToURL:[raw URLByAppendingPathComponent:name] atomically:YES],
+                    @"create legacy files");
+        for (NSString *name in @[@"telegram-data", @"Users/not-a-wetype-user", @"OtherApp", @"WeTypeThemeDiagnostics"])
+            Require([fm createDirectoryAtURL:[raw URLByAppendingPathComponent:name] withIntermediateDirectories:YES
+                                  attributes:nil error:NULL], @"create other group entries");
+
+        NSURL *transfer = WTSharedDirectory(raw, YES, NULL);
+        Require(transfer && [transfer.path isEqual:WTSharedDirectory(raw, YES, NULL).path], @"stable transfer path");
+        NSURL *primary = WTSharedDirectory(raw, NO, NULL);
+        Require(primary && ![primary.path isEqual:transfer.path] && [primary.path hasPrefix:[raw.path stringByAppendingString:@"/Library/"]],
+                @"isolate primary from transfer and root cleanup");
+        for (NSString *name in @[@"telegram-data", @"Users/not-a-wetype-user", @"OtherApp"])
+            Require(![fm fileExistsAtPath:[primary URLByAppendingPathComponent:name].path], @"exclude unrelated app data");
+        for (NSString *name in files)
+            Require([fm fileExistsAtPath:[raw URLByAppendingPathComponent:name].path], @"old copy retained");
+        NSURL *theme = [primary URLByAppendingPathComponent:@"WeTypeTheme-v1.plist"];
+        NSData *latest = [@"new version" dataUsingEncoding:NSUTF8StringEncoding];
+        Require([latest writeToURL:theme atomically:NO] &&
+                ![[NSData dataWithContentsOfURL:[raw URLByAppendingPathComponent:@"WeTypeTheme-v1.plist"]] isEqual:latest],
+                @"no shared writable inode");
+        Require([fm removeItemAtURL:transfer error:NULL] && [fm fileExistsAtPath:primary.path], @"isolated transfer cleanup");
+        Require([fm createSymbolicLinkAtPath:transfer.path withDestinationPath:primary.path error:NULL] &&
+                !WTSharedDirectory(raw, YES, NULL), @"reject transfer symlink");
+        // Reproduce directory-only cleanup in a temporary fixture.
+        for (NSURL *entry in [fm contentsOfDirectoryAtURL:raw includingPropertiesForKeys:nil options:0 error:NULL]) {
+            if ([entry.lastPathComponent isEqual:@"Library"] || [entry.lastPathComponent isEqual:@"telegram-data"]) continue;
+            if ([[fm attributesOfItemAtPath:entry.path error:NULL][NSFileType] isEqual:NSFileTypeDirectory])
+                Require([fm removeItemAtURL:entry error:NULL], @"simulate external cleanup");
+        }
+        Require(![fm fileExistsAtPath:user.path] && ![fm fileExistsAtPath:assets.path], @"cleanup affected old root");
+        NSURL *again = WTSharedDirectory(raw, NO, NULL);
+        Require([again.path isEqual:primary.path] && [[NSData dataWithContentsOfURL:theme] isEqual:latest],
+                @"do not overwrite new settings with stale legacy copy");
+        for (NSString *name in files) {
+            if ([name isEqual:@"WeTypeTheme-v1.plist"]) continue;
+            Require([[NSData dataWithContentsOfURL:[again URLByAppendingPathComponent:name]] isEqual:[name dataUsingEncoding:NSUTF8StringEncoding]],
+                    @"original settings and every asset kind survive cleanup");
+        }
+        Require([fm fileExistsAtPath:[again URLByAppendingPathComponent:@"WeTypeThemeDiagnostics"].path], @"keyboard log survives");
+        [fm removeItemAtURL:raw error:NULL];
+        Require([fm createDirectoryAtURL:raw withIntermediateDirectories:NO attributes:nil error:NULL], @"new group");
+        Require([fm createSymbolicLinkAtPath:assets.path withDestinationPath:raw.path error:NULL], @"invalid source");
+        NSError *failure = nil;
+        Require(!WTSharedDirectory(raw, NO, &failure) && failure && ![fm fileExistsAtPath:primary.path],
+                @"failed migration never publishes a partial tree");
+        Require([fm removeItemAtPath:assets.path error:NULL], @"remove fixture symlink");
+        NSURL *fresh = WTSharedDirectory(raw, NO, NULL);
+        Require(fresh && ![fm fileExistsAtPath:[fresh URLByAppendingPathComponent:@"Users"].path],
+                @"clean launch does not manufacture settings");
+        [fm removeItemAtURL:raw error:NULL];
         puts("App Group resolver tests passed");
     }
     return 0;

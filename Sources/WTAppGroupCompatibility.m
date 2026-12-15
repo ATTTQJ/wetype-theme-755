@@ -7,25 +7,54 @@ static NSURL *(*WTOriginalContainerURL)(NSFileManager *, SEL, NSString *);
 static NSString *WTReplacementAppGroup;
 static BOOL WTRoutesTransferGroup;
 
-static NSURL *WTNativeContainerURL(NSFileManager *manager, SEL selector, NSString *identifier) {
-    const BOOL primary = [identifier isEqualToString:WTOriginalAppGroup];
-    const BOOL transfer = WTRoutesTransferGroup && [identifier isEqualToString:@"group.com.tencent.xin"];
-    if ((primary || transfer) && ![identifier isEqualToString:WTReplacementAppGroup]) {
-        NSURL *authorized = WTOriginalContainerURL(manager, selector, WTReplacementAppGroup);
-        if (authorized) {
-            static atomic_bool recordedPrimary, recordedTransfer;
-            atomic_bool *recorded = primary ? &recordedPrimary : &recordedTransfer;
-            if (!atomic_exchange_explicit(recorded, true, memory_order_relaxed))
-                WTLog(@"原生 %@ 容器已通过 %@ 打开", primary ? @"primary" : @"transfer", WTReplacementAppGroup);
-            return authorized;
+// The system still resolves the actual signed group on each request. Never
+// substitute another group's root if access is temporarily unavailable.
+static NSURL *WTStorageURL(NSFileManager *manager, SEL selector, BOOL transfer) {
+    if (!WTOriginalContainerURL || !WTReplacementAppGroup) return nil;
+    NSURL *raw = WTOriginalContainerURL(manager, selector, WTReplacementAppGroup);
+    if (!raw) return nil;
+    static NSURL *cached[2], *containers[2];
+    NSUInteger slot = transfer ? 1 : 0;
+    @synchronized (WTReplacementAppGroup) {
+        NSURL *url = cached[slot];
+        if (url && [containers[slot] isEqual:raw]) return url;
+    }
+    NSError *error = nil;
+    NSURL *url = WTSharedDirectory(raw, transfer, &error);
+    if (url) {
+        @synchronized (WTReplacementAppGroup) {
+            containers[slot] = raw;
+            cached[slot] = url;
         }
+    } else {
+        // WTLog writes into this same storage, so do not re-enter it here.
+        NSLog(@"[WeTypeTheme %@] %@ unavailable %@:%ld", WTVersion, transfer ? @"Transfer" : @"Primary", error.domain, (long)error.code);
+    }
+    return url;
+}
+
+NSURL *WTContainerURL(void) {
+    return WTStorageURL(NSFileManager.defaultManager, @selector(containerURLForSecurityApplicationGroupIdentifier:), NO);
+}
+
+static NSURL *WTNativeContainerURL(NSFileManager *manager, SEL selector, NSString *identifier) {
+    BOOL transfer = WTRoutesTransferGroup && [identifier isEqualToString:@"group.com.tencent.xin"];
+    if (transfer || [identifier isEqualToString:WTOriginalAppGroup] || [identifier isEqualToString:WTReplacementAppGroup]) {
+        NSURL *url = WTStorageURL(manager, selector, transfer);
+        if (url) {
+            static atomic_bool recordedPrimary, recordedTransfer;
+            atomic_bool *recorded = transfer ? &recordedTransfer : &recordedPrimary;
+            if (!atomic_exchange_explicit(recorded, true, memory_order_relaxed))
+                WTLog(@"原生 %@ 已使用 Library 独立目录 共享组=%@", transfer ? @"transfer" : @"primary", WTReplacementAppGroup);
+        }
+        return url;
     }
     return WTOriginalContainerURL(manager, selector, identifier);
 }
 
 BOOL WTInstallAppGroupCompatibility(BOOL usesTransferContainer) {
     NSString *group = WTResolvedAppGroup();
-    if (!group || (!usesTransferContainer && [group isEqualToString:WTOriginalAppGroup])) return NO;
+    if (!group) return NO;
 
     Class type = NSFileManager.class;
     SEL selector = @selector(containerURLForSecurityApplicationGroupIdentifier:);
