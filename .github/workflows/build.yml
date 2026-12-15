@@ -10,6 +10,8 @@ jobs:
   build:
     runs-on: macos-15-intel
     timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.value }}
     steps:
       - uses: actions/checkout@v4
       - name: Test App Group resolution
@@ -49,6 +51,13 @@ jobs:
           xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -framework Foundation \
             Sources/WTSettingsFileTrace.m scripts/test-settings-file-trace.m -o "$test_dir/test-settings-file-trace"
           "$test_dir/test-settings-file-trace"
+      - name: Read plugin version
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(sed -nE 's/^NSString \*const WTVersion = @"([0-9]+\.[0-9]+\.[0-9]+)";$/\1/p' Sources/WTTheme.m)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          printf 'value=%s\n' "$version" >> "$GITHUB_OUTPUT"
       - name: Build for iPhone
         run: bash scripts/build.sh
       - name: Upload theme dylibs
@@ -59,3 +68,38 @@ jobs:
             dist/WeTypeTheme*.dylib
             dist/SHA256.txt
           if-no-files-found: error
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download the tested build
+        uses: actions/download-artifact@v4
+        with:
+          name: WeTypeTheme-4.0.4-759-arm64
+          path: dist
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum --check --strict SHA256.txt
+          shopt -s nullglob
+          libraries=(WeTypeTheme*.dylib)
+          test "${#libraries[@]}" -eq 7
+          archive="WeTypeTheme-${VERSION}-arm64.zip"
+          zip -q "$archive" "${libraries[@]}" SHA256.txt
+
+          tag="v${VERSION}-build.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}"
+          notes=$(printf '压缩包包含七份 arm64 插件和 SHA256.txt。\n\n提交 `%s` · [构建记录](%s)' "$GITHUB_SHA" "$run_url")
+          gh release create "$tag" "$archive" \
+            --target "$GITHUB_SHA" --title "WeTypeTheme ${VERSION} · 构建 ${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" \
+            --notes "$notes" --latest
