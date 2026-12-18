@@ -1,6 +1,7 @@
 #import <sys/stat.h>
 #import "WTTheme.h"
 #import "WTKeyLayout.h"
+#import "WTShuangpinHint.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -262,7 +263,17 @@ static void WTStyleLabel(id label, NSDictionary *fontPrefs, NSNumber *pointSize,
     objc_setAssociatedObject(label, &WTLabelFontSettingsKey, changed ? options : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+static void WTSizeLabelCore(UIView *label, UIView *key, NSNumber *pointSize, BOOL hint);
+
+// v9 起双拼提示与主字母合并为同一个 label 的富文本，不再使用 transform 上移；
+// 下面两个 hook 调用退化为 no-op（见 WTShuangpinHint.m），保留仅为兼容旧签名。
 static void WTSizeLabel(UIView *label, UIView *key, NSNumber *pointSize, BOOL hint) {
+    CGAffineTransform raised = WTShuangpinSuspendLabelTransform(label);
+    WTSizeLabelCore(label, key, pointSize, hint);
+    WTShuangpinRestoreLabelTransform(label, raised);
+}
+
+static void WTSizeLabelCore(UIView *label, UIView *key, NSNumber *pointSize, BOOL hint) {
     if (![label isKindOfClass:UIView.class] || !label.superview) return;
     NSArray<NSValue *> *frames = objc_getAssociatedObject(label, &WTLabelSizeFrameKey);
     CGRect current = label.frame;
@@ -346,11 +357,15 @@ static void WTStyleKeyLabels(UIView *key) {
 static void WTSetTitle(id key, SEL selector, NSString *title) {
     WTOriginalSetTitle(key, selector, title);
     WTStyleKeyLabels(key);
+    // 收起/唤醒走视图复用时微信会重排字母、把富文本重置为单行；reassert 会重新注入
+    // 合并富文本（字母+提示），仅在该键当前应显示提示时生效，天然幂等。
+    WTReassertShuangpinHint(key, WTCurrent);
 }
 
 static void WTSetUpTitle(id key, SEL selector, NSString *title) {
     WTOriginalSetUpTitle(key, selector, title);
     WTStyleKeyLabels(key);
+    WTReassertShuangpinHint(key, WTCurrent);
 }
 
 static UIFont *WTCandidateFont(id view, SEL selector) {
@@ -484,6 +499,7 @@ static void WTReturnStyleChanged(UIView *key, SEL selector) {
 static void WTKeyLayout(id key, SEL selector) {
     WTOriginalKeyLayout(key, selector);
     WTStyleKeyLabels(key);
+    WTApplyShuangpinHint(key, WTCurrent);
     if (WTReturnKeyClass && [key isKindOfClass:WTReturnKeyClass]) WTUpdateReturnIcon(key);
     WTLayoutSpace(key);
     id candidate = WTObject(key, NSSelectorFromString(@"backgroundLayer"));

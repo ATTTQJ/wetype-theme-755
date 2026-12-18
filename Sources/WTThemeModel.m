@@ -22,11 +22,15 @@ NSString *const WTFontLibrary = @"fontLibrary";
 NSString *const WTAudioLibrary = @"audioLibrary";
 NSString *const WTRevision = @"revision";
 NSString *const WTLiveApply = @"applyWhileVisible";
+NSString *const WTShuangpinEnabled = @"shuangpinEnabled";
+NSString *const WTShuangpinScheme = @"shuangpinScheme";
+NSString *const WTShuangpinFullLabel = @"shuangpinFullLabel";
 
 NSDictionary *WTDefaults(void) {
     return @{WTEnabled:@NO, WTPalette:@(WTPaletteOriginal), WTRadius:@9, WTGap:@0, WTFont:@0,
              WTAutoReload:@YES, WTCustomColors:@{}, WTFontAsset:@{}, WTIconAssets:@{}, WTAudioAsset:@{}, WTReturnMode:@(WTReturnOriginal), WTReturnText:@"", @"elementMetrics":@{}, WTReturnStatesKey:@{}, WTLogoKey:@{}, WTCandidateBackgroundVisible:@YES, WTToolbarBackgroundVisible:@YES, WTSpaceKey:@{}, WTFontLibrary:@[], WTAudioLibrary:@[], @"colorHistory":@{}, @"favoriteColors":@[], WTKeyLayouts:@{}, WTKeyReplacementText:@{}, WTLinkedKeyLayouts:@{}, WTKeyAppearance:@{},
-             WTKeySwaps:@[], WTKeyColorMode:@YES, WTKeyShadowMode:@YES, WTGlobalKeyShadow:@{}};
+             WTKeySwaps:@[], WTKeyColorMode:@YES, WTKeyShadowMode:@YES, WTGlobalKeyShadow:@{},
+             WTShuangpinEnabled:@NO, WTShuangpinScheme:@"xiaohe", WTShuangpinFullLabel:@NO};
 }
 
 NSDictionary *WTValidatedSettings(NSDictionary *saved) {
@@ -37,9 +41,11 @@ NSDictionary *WTValidatedSettings(NSDictionary *saved) {
     valid[WTKeyAppearance] = WTValidatedKeyAppearance(saved[WTKeyAppearance]);
     valid[WTKeySwaps] = WTValidatedKeySwaps(saved[WTKeySwaps]);
     valid[WTGlobalKeyShadow] = WTValidatedShadow(saved[WTGlobalKeyShadow]);
-    for (NSString *key in @[WTKeyColorMode, WTKeyShadowMode]) {
+    for (NSString *key in @[WTKeyColorMode, WTKeyShadowMode, WTShuangpinEnabled, WTShuangpinFullLabel]) {
         if ([saved[key] isEqual:@YES] || [saved[key] isEqual:@NO]) valid[key] = saved[key];
     }
+    NSString *scheme = saved[WTShuangpinScheme];
+    if ([scheme isKindOfClass:NSString.class] && [scheme length] <= 32) valid[WTShuangpinScheme] = scheme;
     NSDictionary *maximum = @{WTEnabled:@1, WTPalette:@(WTPaletteMatte), WTRadius:@14, WTGap:@3, WTFont:@2,
                               WTAutoReload:@1, WTLiveApply:@1, WTReturnMode:@(WTReturnCustomImage), WTCandidateBackgroundVisible:@1, WTToolbarBackgroundVisible:@1};
     for (NSString *key in maximum) {
