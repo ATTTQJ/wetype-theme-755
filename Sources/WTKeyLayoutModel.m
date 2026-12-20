@@ -121,6 +121,37 @@ NSString *WTIndividualKeyColorStorageKey(NSDictionary *colors, NSString *panel, 
     return resource && colors[resource] ? resource : exact;
 }
 
+NSString *WTPanelFunctionSlot(NSString *panel, NSString *key) {
+    NSString *slot = WTKeyFunctionSlot(key);
+    // The same ABC key on numeric pages is a plain return-to-letters control.
+    if ([slot isEqual:@"letters"] && ([panel isEqual:@"1"] || [panel isEqual:@"6"])) return @"language";
+    return slot;
+}
+
+// Read-only fallback. Editing a panel still creates its own override.
+NSString *WTResolvedKeyColorKey(NSDictionary *colors, NSString *panel, NSString *key, BOOL dark, NSString *role) {
+    NSString *local = WTIndividualKeyColorStorageKey(colors, panel, key, dark, role);
+    if (!local || colors[local] || ![WTPanelFunctionSlot(panel, key) isEqual:@"language"]) return local;
+    NSArray *panels = @[panel];
+    if ([panel isEqual:@"4"]) panels = @[panel, @"5", @"1", @"6"];
+    else if ([panel isEqual:@"5"] || [panel isEqual:@"1"] || [panel isEqual:@"6"]) panels = @[panel, @"4"];
+    // A runtime key has a numeric tag which can differ between the two panels.
+    NSString *suffix = [NSString stringWithFormat:@".%@.%@", dark ? @"dark" : @"light", role];
+    for (NSString *candidate in panels) {
+        NSString *prefix = [NSString stringWithFormat:@"key.%@.", candidate];
+        NSString *match = nil;
+        for (NSString *code in colors) {
+            if (![code hasPrefix:prefix] || ![code hasSuffix:suffix] || code.length <= prefix.length + suffix.length) continue;
+            NSString *identifier = [code substringWithRange:NSMakeRange(prefix.length, code.length - prefix.length - suffix.length)];
+            if (![WTPanelFunctionSlot(candidate, identifier) isEqual:@"language"]) continue;
+            if ([identifier hasPrefix:@"ini:"]) return code;
+            if (!match || [code compare:match] == NSOrderedAscending) match = code;
+        }
+        if (match) return match;
+    }
+    return local;
+}
+
 NSString *WTKeyShadowStorageKey(NSDictionary *keys, NSString *key) {
     if (!key || keys[key][@"shadow"]) return key;
     NSString *resource = WTResourceKeyID(key);
@@ -133,6 +164,7 @@ NSString *WTKeyFunctionSlot(NSString *key) {
     dispatch_once(&once, ^{
         slots = @{@"SHIFT":@"shift", @"123":@"numbers", @"T9_123":@"numbers", @"EMOTION":@"emoji",
                   @",":@"comma", @"，":@"comma", @"COMMA":@"comma", @"AT":@"at", @"CHANGE":@"language", @"DEL":@"delete",
+                  @"LANG":@"language", @"CHN_ENG":@"language", @"CHNENG":@"language",
                   @"RETURN":@"return", @"ENTER":@"return", @"NEWLINE":@"return", @"SWITCH":@"switch", @"SYMB":@"symbols",
                   @"BACK":@"back", @"ABC":@"letters", @"SPACE":@"space"};
     });

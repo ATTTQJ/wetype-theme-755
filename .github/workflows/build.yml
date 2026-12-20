@@ -36,7 +36,7 @@ jobs:
         run: |
           test_dir=$(mktemp -d)
           xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -framework Foundation -framework CoreGraphics \
-            Sources/WTThemeModel.m Sources/WTAssetStore.m Sources/WTBackupArchive.m Sources/WTKeyLayoutModel.m \
+            Sources/WTThemeModel.m Sources/WTAssetStore.m Sources/WTBackupArchive.m Sources/WTPrivateBackup.m Sources/WTNativeSettingsFile.m Sources/WTKeyLayoutModel.m \
             Sources/WTCaptionFont.m scripts/test-backup.m -o "$test_dir/test-backup"
           "$test_dir/test-backup"
       - name: Test native settings file reads

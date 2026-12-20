@@ -7,6 +7,7 @@ FOUNDATION_EXPORT NSString *const WTRadius;
 FOUNDATION_EXPORT NSString *const WTGap;
 FOUNDATION_EXPORT NSString *const WTFont;
 FOUNDATION_EXPORT NSString *const WTAutoReload;
+FOUNDATION_EXPORT NSString *const WTExpandClipboard;
 FOUNDATION_EXPORT NSString *const WTCustomColors;
 FOUNDATION_EXPORT NSString *const WTFontAsset;
 FOUNDATION_EXPORT NSString *const WTIconAssets;

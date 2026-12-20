@@ -9,11 +9,15 @@
 #import <unistd.h>
 #import <notify.h>
 #import "WTNativeSettingsFile.h"
+#import "WTPrivateBackup.h"
+#import <stdatomic.h>
 #import "WTSettingsFileTrace.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <mach/mach.h>
 
 static __weak id WTDiagnosticsSettingsManager;
+static BOOL WTIsKeyboardProcess;
+static atomic_bool WTUserEditedSettings;
 static BOOL (*WTNativeSettingsBool)(id, SEL, int);
 static unsigned char (*WTNativeHapticLevel)(id, SEL);
 
@@ -242,6 +246,7 @@ static void WTDiagnosticSettingsSetUserFlag(id manager, SEL selector, BOOL value
     WTCancelPendingNativeReload(manager);
     if (WTDetailedDiagnosticsEnabled()) WTTrace(@"用户修改原生设置 编号=%d 名称=%@ 值=%d",
         key, WTSettingsFlagName(key), value);
+    atomic_store(&WTUserEditedSettings, true);
     WTNativeSettingsSetUserFlag(manager, selector, value, key);
 }
 
@@ -260,7 +265,23 @@ static void WTDiagnosticSettingsSetHaptic(id settings, SEL selector, unsigned ch
 static BOOL WTDiagnosticSettingsSave(id settings, SEL selector, NSString *path, BOOL atomic) {
     BOOL trace = WTDetailedDiagnosticsEnabled();
     if (trace) WTTrace(@"原生设置开始保存 %@", WTNativeFileStatus(path));
+    NSString *standard = WTNormalizeSettingsPath(path);
+    BOOL shared = [standard.lastPathComponent isEqual:@"settings"] && WTIsSharedSettingsFile(standard);
+    struct stat st;
+    BOOL first = shared && WTIsKeyboardProcess && !atomic_load(&WTUserEditedSettings) &&
+        lstat(standard.fileSystemRepresentation, &st) && errno == ENOENT;
+    if (first) {
+        NSURL *theme = WTSettingsURL();
+        first = theme && lstat(theme.fileSystemRepresentation, &st) && errno == ENOENT;
+    }
     BOOL result = WTNativeSettingsSave(settings, selector, path, atomic);
+    if (result && shared) {
+        if (first && !atomic_load(&WTUserEditedSettings)) {
+            WTMarkKeyboardBootstrap([NSURL fileURLWithPath:standard]);
+            WTLog(@"键盘在原生设置和主题均缺失后首次保存，已记录文件标记");
+        }
+        WTBackupAfterSave();
+    }
 #if WT_BUILD_APP
     if (result) WTPublishKeyboardList(settings, path);
 #endif
@@ -371,6 +392,7 @@ static void WTInstallKeyboardDiagnosticHooks(void) {
 #endif
 
 void WTInstallNativeDiagnostics(BOOL keyboard) {
+    WTIsKeyboardProcess = keyboard;
     WTInstallSettingsFileTrace(keyboard);
     Class manager = NSClassFromString(@"WBAppSettingsMgr"), settings = NSClassFromString(@"WBAppSettingsObject");
     SEL flag = NSSelectorFromString(@"boolForKey:"), haptic = NSSelectorFromString(@"hapticLevel");

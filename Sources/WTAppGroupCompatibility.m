@@ -2,6 +2,7 @@
 #import "WTTheme.h"
 #import <objc/runtime.h>
 #import <stdatomic.h>
+#import <sys/stat.h>
 
 static NSURL *(*WTOriginalContainerURL)(NSFileManager *, SEL, NSString *);
 static NSString *WTReplacementAppGroup;
@@ -17,7 +18,9 @@ static NSURL *WTStorageURL(NSFileManager *manager, SEL selector, BOOL transfer) 
     NSUInteger slot = transfer ? 1 : 0;
     @synchronized (WTReplacementAppGroup) {
         NSURL *url = cached[slot];
-        if (url && [containers[slot] isEqual:raw]) return url;
+        struct stat info;
+        if (url && [containers[slot] isEqual:raw] &&
+            lstat(url.fileSystemRepresentation, &info) == 0 && S_ISDIR(info.st_mode)) return url;
     }
     NSError *error = nil;
     NSURL *url = WTSharedDirectory(raw, transfer, &error);

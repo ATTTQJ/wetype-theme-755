@@ -352,7 +352,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return WTSettingsSectionCount; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@5, @5, @2, @4, @5, @2][section] integerValue];
+    return [@[@5, @5, @3, @4, @5, @2][section] integerValue];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -374,7 +374,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 - (UISwitch *)switchForKey:(NSString *)key title:(NSString *)title {
     UISwitch *toggle = [UISwitch new];
     toggle.accessibilityLabel = title;
-    toggle.tag = [key isEqualToString:WTEnabled] ? 0 : 1;
+    toggle.tag = [@[WTEnabled, WTAutoReload, WTExpandClipboard] indexOfObject:key];
     toggle.on = [self.values[key] boolValue];
     toggle.enabled = WTStoreAvailable();
     [toggle addTarget:self action:@selector(toggle:) forControlEvents:UIControlEventValueChanged];
@@ -447,8 +447,15 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
         cell.textLabel.text = @[@"按键布局", @"回车键", @"空格键内容"][path.row - 2];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     } else if (path.section == WTSettingsSectionBars) {
-        cell.textLabel.text = path.row == 0 ? @"工具栏与 Logo" : @"候选字与候选栏";
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        if (path.row == 2) {
+            cell.textLabel.text = @"一天前的剪贴板不折叠";
+            cell.textLabel.numberOfLines = 0;
+            cell.accessoryView = [self switchForKey:WTExpandClipboard title:cell.textLabel.text];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        } else {
+            cell.textLabel.text = path.row == 0 ? @"工具栏与 Logo" : @"候选字与候选栏";
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        }
     } else if (path.section == WTSettingsSectionAssets) {
         cell.textLabel.text = @[@"键盘字体", @"键帽字号", @"键帽图标", @"按键音"][path.row];
         if (path.row == 0) cell.detailTextLabel.text = self.values[WTFontAsset][@"name"] ?:
@@ -590,7 +597,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 }
 
 - (void)toggle:(UISwitch *)sender {
-    [self setValue:@(sender.on) forThemeKey:sender.tag == 0 ? WTEnabled : WTAutoReload];
+    [self setValue:@(sender.on) forThemeKey:@[WTEnabled, WTAutoReload, WTExpandClipboard][sender.tag]];
 }
 
 - (void)sliderChanged:(UISlider *)sender {
@@ -687,6 +694,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
         if (path.row == 3) detail = WTContentSettingsController(@"return", self.values, save);
         if (path.row == 4) detail = WTContentSettingsController(@"space", self.values, save);
     } else if (path.section == WTSettingsSectionBars) {
+        if (path.row == 2) return;
         detail = WTElementSettingsController(path.row == 0 ? @"toolbar" : @"candidate", self.values, save);
     } else if (path.section == WTSettingsSectionAssets) {
         if (path.row == 0) detail = WTAssetSettingsController(WTAssetFont, self.values, save);

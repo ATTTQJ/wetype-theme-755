@@ -4,6 +4,7 @@ typedef NS_OPTIONS(NSUInteger, WTBackupKinds) {
     WTBackupFonts = 1, WTBackupSounds = 2
 };
 
+FOUNDATION_EXPORT NSArray<NSString *> *WTBackupAssetNames(NSDictionary *settings);
 FOUNDATION_EXPORT NSURL *WTExportBackup(NSDictionary *source, BOOL fonts, BOOL sounds,
                                      NSUInteger *missingCount, NSError **error);
 FOUNDATION_EXPORT NSDictionary *WTStageBackup(NSURL *url, NSDictionary *current,

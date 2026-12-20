@@ -1,6 +1,8 @@
 #import "WTTheme.h"
 #import "WTAppGroupResolver.h"
 #import "WTTarget.h"
+#import "WTPrivateBackup.h"
+#import <stdatomic.h>
 #import "WTKeyLayout.h"
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
@@ -10,7 +12,7 @@
 #import <objc/runtime.h>
 #import <uuid/uuid.h>
 
-NSString *const WTVersion = @"0.3.26";
+NSString *const WTVersion = @"0.3.27";
 NSString *WTReloadNotificationName(void) {
     NSString *group = WTResolvedAppGroup();
     return group ? [@"com.wetype-theme.appearance.reload." stringByAppendingString:group] : nil;
@@ -60,6 +62,68 @@ NSDictionary *WTReadSettingsWithStatus(NSString **status) {
     return WTValidatedSettings(saved);
 }
 
+#if WT_BUILD_APP
+static dispatch_queue_t WTBackupQueue;
+static NSURL *WTPrivateVault;
+static atomic_bool WTBackupPending;
+
+static void WTRunBackup(void) {
+    @autoreleasepool {
+        NSURL *root = WTContainerURL();
+        WTBackupResult result = WTReconcilePrivateBackup(root, WTPrivateVault);
+        if (result & WTRecoveredTheme) {
+            NSString *name = [WTReloadNotificationName() stringByAppendingString:@".recovered"];
+            if (name) notify_post(name.UTF8String);
+        }
+        static BOOL reported;
+        if (!reported || result || WTDetailedDiagnosticsEnabled())
+            WTLog(@"私有备份 原生恢复=%d 主题或素材恢复=%d 延后=%d",
+                  !!(result & WTRecoveredNative), !!(result & WTRecoveredTheme), !!(result & WTBackupDeferred));
+        reported = YES;
+    }
+}
+
+static void WTSchedulePrivateBackup(void) {
+    // Universal builds are also loaded by extensions. Only the app initializes this queue.
+    if (!WTBackupQueue || atomic_exchange(&WTBackupPending, true)) return;
+    dispatch_async(WTBackupQueue, ^{
+        atomic_store(&WTBackupPending, false);
+        WTRunBackup();
+    });
+}
+
+static void WTStartPrivateBackup(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *support = [fm URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask
+                        appropriateForURL:nil create:YES error:NULL];
+    if (!support) return;
+    WTPrivateVault = [support URLByAppendingPathComponent:@"WeTypeTheme-Private-v1" isDirectory:YES];
+    WTBackupQueue = dispatch_queue_create("WeTypeTheme.backup", DISPATCH_QUEUE_SERIAL);
+    // Repair a prior snapshot before WBAppSettingsObject opens the settings.
+    if ([fm fileExistsAtPath:WTPrivateVault.path]) WTRunBackup();
+    else WTSchedulePrivateBackup();
+    for (NSString *name in @[UIApplicationWillEnterForegroundNotification, UIApplicationDidEnterBackgroundNotification,
+                              UIApplicationProtectedDataDidBecomeAvailable]) {
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil
+            usingBlock:^(__unused NSNotification *note) { WTSchedulePrivateBackup(); }];
+    }
+    static int token;
+    NSString *name = [WTReloadNotificationName() stringByAppendingString:@".backup"];
+    if (name) notify_register_dispatch(name.UTF8String, &token, dispatch_get_main_queue(),
+        ^(__unused int value) { WTSchedulePrivateBackup(); });
+}
+#endif
+
+void WTBackupAfterSave(void) {
+#if WT_BUILD_APP
+    if (WTBackupQueue) { WTSchedulePrivateBackup(); return; }
+#endif
+#if WT_BUILD_KEYBOARD
+    NSString *name = [WTReloadNotificationName() stringByAppendingString:@".backup"];
+    if (name) notify_post(name.UTF8String);
+#endif
+}
+
 BOOL WTSaveSettings(NSDictionary *settings, NSError **error) {
     NSURL *url = WTSettingsURL();
     if (!url) {
@@ -70,7 +134,9 @@ BOOL WTSaveSettings(NSDictionary *settings, NSError **error) {
     }
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:settings
                           format:NSPropertyListBinaryFormat_v1_0 options:0 error:error];
-    return data && [data writeToURL:url options:NSDataWritingAtomic error:error];
+    BOOL saved = data && [data writeToURL:url options:NSDataWritingAtomic error:error];
+    if (saved) WTBackupAfterSave();
+    return saved;
 }
 
 static UIColor *WTColor(unsigned int rgb) {
@@ -288,6 +354,7 @@ static void WTInitialize(void) {
               WTResolvedAppGroup() ?: @"none", WTAppGroupResolutionStatus(), installed);
 #if WT_BUILD_APP
         if (host) {
+            if (installed) WTStartPrivateBackup();
             WTInstallNativeDiagnostics(NO);
             WTInstallAppEntry();
         }

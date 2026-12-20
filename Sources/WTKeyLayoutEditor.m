@@ -307,10 +307,15 @@ UIView *WTKeyColorSource(UIView *key) {
     return source ? state.views[source] ?: destination : destination;
 }
 
+NSString *WTKeyPanelIdentifier(UIView *key) {
+    WTNativePanelKeys *state = objc_getAssociatedObject(key.superview, &WTPanelStateKey);
+    return state.identifier;
+}
+
 NSString *WTKeyIndividualColorKey(UIView *key, NSDictionary *colors, BOOL dark, NSString *role) {
     WTNativePanelKeys *state = objc_getAssociatedObject(key.superview, &WTPanelStateKey);
     NSString *identifier = state ? WTLayoutKeyID(key) : nil;
-    return WTIndividualKeyColorStorageKey(colors, state.identifier, identifier, dark, role);
+    return WTResolvedKeyColorKey(colors, state.identifier, identifier, dark, role);
 }
 
 static NSDictionary *WTKeyShadowStyle(UIView *key) {
@@ -508,6 +513,8 @@ static void WTApplyPanelFrames(UIView *panel) {
 static void WTRefreshKeyAppearance(UIView *key) {
     SEL update = NSSelectorFromString(@"setNeedsUpdateAppearance");
     if ([key respondsToSelector:update]) ((void (*)(id, SEL))objc_msgSend)(key, update);
+    SEL image = NSSelectorFromString(@"setNeedsUpdateImage");
+    if ([key respondsToSelector:image]) ((void (*)(id, SEL))objc_msgSend)(key, image);
     [key setNeedsLayout];
 }
 
@@ -1084,7 +1091,8 @@ static void WTLayoutPanel(UIView *panel, SEL selector) {
         for (NSString *key in keys) {
             NSString *source = state.colorSources[key] ?: key;
             NSString *previousSource = previous.colorSources[key] ?: key;
-            if (previous.views[key] != keys[key] || ![source isEqual:previousSource]) WTRefreshKeyAppearance(keys[key]);
+            if (previous.views[key] != keys[key] || ![previous.identifier isEqual:state.identifier] ||
+                ![source isEqual:previousSource]) WTRefreshKeyAppearance(keys[key]);
         }
     }
     if (WTEditing && WTInspector && WTPanelVisible(panel)) {

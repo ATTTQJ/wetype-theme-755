@@ -1,5 +1,7 @@
 #import "../Sources/WTAssetStore.h"
 #import "../Sources/WTBackupArchive.h"
+#import "../Sources/WTPrivateBackup.h"
+#import "../Sources/WTNativeSettingsFile.h"
 #import "../Sources/WTCaptionFont.h"
 
 NSString *const WTVersion = @"test";
@@ -56,6 +58,7 @@ static void WTTestBackup(void) {
 
     NSMutableDictionary *source = [WTDefaults() mutableCopy];
     source[WTEnabled] = @YES;
+    source[WTExpandClipboard] = @YES;
     source[WTRadius] = @12;
     source[WTIconAssets] = @{@"emoji":icon};
     source[WTFont] = @2;
@@ -85,6 +88,7 @@ static void WTTestBackup(void) {
         NSMutableArray<NSURL *> *created = [NSMutableArray new];
         NSDictionary *restored = WTStageBackup(archive, local, created, NULL, &error);
         WTRequire(restored && !error, @"stage exported archive");
+        WTRequire([restored[WTExpandClipboard] isEqual:@YES], @"clipboard option travels without history");
         WTRequire([restored[WTRadius] isEqual:source[WTRadius]] && !restored[WTRevision] && !restored[WTLiveApply],
                   @"portable settings round trip without a live revision");
         WTRequire(WTSameAssetBytes(icon, restored[WTIconAssets][@"emoji"]), @"icon payload survives");
@@ -148,6 +152,7 @@ static void WTTestBackup(void) {
     WTWriteArchive(legacyArchive, legacy);
     NSMutableArray<NSURL *> *created = [NSMutableArray new];
     NSDictionary *restored = WTStageBackup(legacy, local, created, NULL, nil);
+    WTRequire([restored[WTExpandClipboard] isEqual:@NO], @"old backup defaults to native folding");
     WTRequire([restored[WTRadius] isEqual:@8] && [restored[WTKeyLayouts] isEqual:@{}] &&
               [restored[WTKeyShadowMode] isEqual:@YES] && [restored[WTFontAsset] isEqual:deviceFont] &&
               [restored[WTAudioAsset] isEqual:deviceSound] && !created.count, @"restore older schema-1 shape");
@@ -167,6 +172,9 @@ static void WTTestBackup(void) {
     WTRequire(!WTStageBackup(legacy, local, created, NULL, &error) && error && !created.count, @"reject newer schema");
 
     bad[@"schema"] = @1;
+    bad[@"settings"] = @{WTExpandClipboard:@"yes"};
+    WTWriteArchive(bad, legacy);
+    WTRequire(!WTStageBackup(legacy, local, created, NULL, NULL), @"reject invalid clipboard toggle");
     bad[@"settings"] = @{WTIconAssets:@{@"emoji":icon}};
     WTWriteArchive(bad, legacy);
     error = nil;
@@ -177,6 +185,76 @@ static void WTTestBackup(void) {
     }), @"invalid backup is rejected before saving");
 }
 
+static void WTTestPrivateBackup(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *parent = WTTestRoot;
+    NSURL *vault = [parent URLByAppendingPathComponent:@"Private" isDirectory:YES];
+    WTTestRoot = [parent URLByAppendingPathComponent:@"Primary" isDirectory:YES];
+    NSURL *theme = [WTTestRoot URLByAppendingPathComponent:@"WeTypeTheme-v1.plist"];
+    NSURL *user = [WTTestRoot URLByAppendingPathComponent:@"Users/00000000000000000000000000000000" isDirectory:YES];
+    NSURL *second = [WTTestRoot URLByAppendingPathComponent:@"Users/abcdabcdabcdabcdabcdabcdabcdabcd" isDirectory:YES];
+    NSURL *file = [user URLByAppendingPathComponent:@"settings"];
+    NSURL *other = [second URLByAppendingPathComponent:@"settings"];
+    for (NSURL *folder in @[user, second, WTAssetDirectory()])
+        WTRequire([fm createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:NULL], @"test setup");
+    NSData *original = [@"mine" dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *fresh = [@"auto" dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *edited = [@"edit" dataUsingEncoding:NSUTF8StringEncoding];
+    WTRequire([original writeToURL:file atomically:YES] && [edited writeToURL:other atomically:YES], @"per-user files");
+    NSDictionary *font = WTMakeAsset(@"ttf", @"caption");
+    NSDictionary *sound = WTMakeAsset(@"caf", @"sound");
+    NSDictionary *icon = WTMakeAsset(@"png", @"icon");
+    NSMutableDictionary *values = [WTDefaults() mutableCopy];
+    values[WTEnabled] = @YES;
+    values[WTRevision] = NSUUID.UUID.UUIDString;
+    values[WTLogoKey] = @{WTCaptionFontFile:font[@"file"]};
+    values[WTAudioLibrary] = @[sound];
+    values[WTIconAssets] = @{@"emoji":icon};
+    WTWriteArchive(values, theme);
+    WTRequire(WTReconcilePrivateBackup(WTTestRoot, vault) == 0, @"seed a complete snapshot");
+    WTRequire([fm removeItemAtURL:WTAssetURL(icon) error:NULL] &&
+              (WTReconcilePrivateBackup(WTTestRoot, vault) & WTRecoveredTheme), @"repair an individual asset");
+    WTRequire([fm moveItemAtURL:WTTestRoot toURL:[parent URLByAppendingPathComponent:@"old"] error:NULL] &&
+              [fm createDirectoryAtURL:user withIntermediateDirectories:YES attributes:nil error:NULL], @"new root");
+    [fresh writeToURL:file atomically:YES];
+    WTMarkKeyboardBootstrap(file);
+    WTRequire(WTMatchesKeyboardBootstrap(file), @"recognize the first keyboard write");
+    WTRequire(WTReconcilePrivateBackup(WTTestRoot, vault) == (WTRecoveredNative | WTRecoveredTheme),
+              @"repair after keyboard-first recreation");
+    WTRequire([[NSData dataWithContentsOfURL:file] isEqual:original] &&
+              [[NSData dataWithContentsOfURL:other] isEqual:edited], @"keep accounts separate regardless of file size");
+    WTRequire([[NSDictionary dictionaryWithContentsOfURL:theme error:NULL] isEqual:values], @"restore exact revision");
+    for (NSDictionary *asset in @[font, sound, icon])
+        WTRequire([[NSData dataWithContentsOfURL:WTAssetURL(asset)] isEqual:[asset[@"name"] dataUsingEncoding:NSUTF8StringEncoding]],
+                  @"restore referenced asset bytes");
+    WTRequire(WTReconcilePrivateBackup(WTTestRoot, vault) == 0, @"subsequent pass is idempotent");
+    WTWriteArchive(WTDefaults(), theme);
+    WTRequire(WTReconcilePrivateBackup(WTTestRoot, vault) & WTBackupDeferred, @"do not back up unversioned defaults");
+    WTRequire([fm moveItemAtURL:WTTestRoot toURL:[parent URLByAppendingPathComponent:@"old2"] error:NULL] &&
+              [fm createDirectoryAtURL:user withIntermediateDirectories:YES attributes:nil error:NULL], @"third root");
+    [fresh writeToURL:file atomically:YES];
+    WTMarkKeyboardBootstrap(file);
+    [edited writeToURL:file atomically:YES];
+    WTRequire(!WTMatchesKeyboardBootstrap(file), @"later user edit invalidates the marker");
+    WTReconcilePrivateBackup(WTTestRoot, vault);
+    WTRequire([[NSData dataWithContentsOfURL:file] isEqual:edited], @"never replace later edits");
+    WTRequire([[NSDictionary dictionaryWithContentsOfURL:theme error:NULL] isEqual:values], @"last good theme survives");
+    [NSData.data writeToURL:file atomically:YES];
+    WTRequire(WTReconcilePrivateBackup(WTTestRoot, vault) & WTBackupDeferred, @"empty native save is not a valid snapshot");
+    [fm removeItemAtURL:file error:NULL];
+    WTRequire((WTReconcilePrivateBackup(WTTestRoot, vault) & WTRecoveredNative) &&
+              [[NSData dataWithContentsOfURL:file] isEqual:edited], @"missing file restored from latest successful save");
+    values[WTRevision] = NSUUID.UUID.UUIDString;
+    values[WTFontAsset] = @{@"file":[NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"otf"]};
+    WTWriteArchive(values, theme);
+    WTRequire(WTReconcilePrivateBackup(WTTestRoot, vault) & WTBackupDeferred, @"incomplete assets cannot replace good snapshot");
+    [fm removeItemAtURL:theme error:NULL];
+    WTRequire((WTReconcilePrivateBackup(WTTestRoot, vault) & WTRecoveredTheme) &&
+              ![[NSDictionary dictionaryWithContentsOfURL:theme error:NULL][WTRevision] isEqual:values[WTRevision]],
+              @"keep prior complete revision");
+    WTTestRoot = parent;
+}
+
 int main(void) {
     @autoreleasepool {
         WTTestRoot = [NSFileManager.defaultManager.temporaryDirectory
@@ -185,6 +263,7 @@ int main(void) {
                        withIntermediateDirectories:YES attributes:nil error:nil], @"create temporary asset store");
 
         WTTestBackup();
+        WTTestPrivateBackup();
         [NSFileManager.defaultManager removeItemAtURL:WTTestRoot error:nil];
         NSLog(@"Theme backup tests passed");
     }

@@ -131,9 +131,9 @@ static NSDictionary *WTPreviewShadow(NSDictionary *settings, NSString *panel, NS
 
 static UIColor *WTPreviewColor(NSDictionary *settings, NSString *panel, NSString *key, NSString *role, BOOL dark) {
     NSDictionary *colors = settings[WTCustomColors];
-    NSString *slot = WTKeyFunctionSlot(key);
+    NSString *slot = WTPanelFunctionSlot(panel, key);
     if ([settings[WTKeyColorMode] boolValue]) {
-        NSString *code = WTIndividualKeyColorStorageKey(colors, panel, key, dark, role);
+        NSString *code = WTResolvedKeyColorKey(colors, panel, key, dark, role);
         UIColor *chosen = WTColorFromComponents(colors[code]) ?: WTElementColor(settings, dark, slot, role);
         if (chosen) return chosen;
     }
@@ -348,7 +348,8 @@ static UIColor *WTPreviewColor(NSDictionary *settings, NSString *panel, NSString
         NSString *text = self.settings[WTKeyReplacementText][self.panel][key];
         NSDictionary *replacement = self.settings[WTKeyAppearance][self.panel][key];
         text = replacement[@"caption"] ?: text;
-        NSString *slot = WTKeyFunctionSlot(key);
+        NSString *slot = WTPanelFunctionSlot(self.panel, key);
+        if ([slot isEqual:@"language"]) caption = @"中英";
         NSDictionary *space = self.settings[WTSpaceKey];
         NSInteger spaceMode = [space[@"mode"] integerValue];
         BOOL spaceCaption = !text.length && [slot isEqual:@"space"] && (spaceMode == 1 || spaceMode == 2) &&

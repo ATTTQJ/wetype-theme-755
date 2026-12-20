@@ -21,6 +21,25 @@ int main(void) {
         WTRequire([text isEqual:@{@"1":@{@"12:Q":@"🙂中文"}}], "filter invalid replacement strings");
         WTRequire([WTLinkedKeyName(@"5:KEY_CHANGE") isEqual:WTLinkedKeyName(@"38:[CHN_ENG]")], "match language key aliases by role");
         WTRequire(WTLinkedKeyName(@"12:Q") == nil, "preserve independent letter layouts");
+        NSString *zh = WTIndividualKeyColorKey(@"5", @"17:[KEY_CHANGE]", NO, @"tint");
+        NSString *en = WTIndividualKeyColorKey(@"4", @"ini:CHANGE", NO, @"tint");
+        NSDictionary *onePanel = @{zh:@[@1,@0,@0,@1]};
+        WTRequire([WTResolvedKeyColorKey(onePanel, @"4", @"38:[CHN_ENG]", NO, @"tint") isEqual:zh],
+                  "English state inherits Chinese ink despite numeric tag and alias");
+        WTRequire([WTResolvedKeyColorKey(@{zh:@1, en:@2}, @"4", @"11:CHANGE", NO, @"tint") isEqual:en],
+                  "explicit English override wins");
+        WTRequire([WTResolvedKeyColorKey(@{en:@1}, @"5", @"17:KEY_CHANGE", NO, @"tint") isEqual:en],
+                  "inherit English ink on Chinese panel");
+        WTRequire(![WTResolvedKeyColorKey(onePanel, @"4", @"ini:CHANGE", YES, @"tint") isEqual:zh] &&
+                  ![WTResolvedKeyColorKey(onePanel, @"4", @"ini:CHANGE", NO, @"fill") isEqual:zh] &&
+                  ![WTResolvedKeyColorKey(onePanel, @"1", @"ini:CHANGE", NO, @"tint") isEqual:zh],
+                  "do not mix appearances, roles, or unrelated panels");
+        WTRequire([WTPanelFunctionSlot(@"1", @"ini:ABC") isEqual:@"language"] &&
+                  [WTPanelFunctionSlot(@"6", @"ini:ABC") isEqual:@"language"] &&
+                  [WTPanelFunctionSlot(@"2", @"ini:ABC") isEqual:@"letters"], "panel-dependent ABC key");
+        WTRequire([WTResolvedKeyColorKey(@{en:@1}, @"1", @"8:KEY_ABC", NO, @"tint") isEqual:en],
+                  "T9 language key shares the English state's tint");
+        WTRequire([WTKeyFunctionSlot(@"12:[KEY_BACK]") isEqual:@"back"], "recognize symbol page arrow");
         NSMutableArray *english = [NSMutableArray arrayWithObject:@"38:[CHN_ENG]"];
         for (unichar letter = 'a'; letter <= 'z'; letter++)
             [english addObject:[NSString stringWithFormat:@"%u:%C", letter - 'a' + 70, letter]];

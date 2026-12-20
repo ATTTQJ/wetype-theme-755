@@ -28,11 +28,11 @@ static BOOL WTBackupCollect(NSMutableDictionary *assets, id asset, WTAssetKind k
     if (![asset isKindOfClass:NSDictionary.class]) return NO;
     if (![asset count]) return kind != WTAssetIcon;
     if (kind == WTAssetIcon && [asset[@"hidden"] isEqual:@YES]) return YES;
-    NSURL *url = WTAssetURL(asset);
+    NSString *name = WTAssetFileName(asset);
     NSArray *extension = kind == WTAssetIcon ? @[@"png"] :
                          kind == WTAssetFont ? @[@"ttf", @"otf"] : @[@"aif", @"wav", @"caf"];
-    if (!url || ![extension containsObject:url.pathExtension]) return NO;
-    assets[url.lastPathComponent] = @[@(kind), asset];
+    if (!name || ![extension containsObject:name.pathExtension]) return NO;
+    assets[name] = @[@(kind), asset];
     return YES;
 }
 
@@ -60,7 +60,12 @@ static NSDictionary *WTBackupAssets(NSDictionary *settings, BOOL fonts, BOOL sou
     return assets;
 }
 
+NSArray<NSString *> *WTBackupAssetNames(NSDictionary *settings) {
+    return WTBackupAssets(settings, YES, YES).allKeys;
+}
+
 static NSData *WTReadBackupFile(NSURL *url, NSUInteger maximum, NSError **error) {
+    if (!url) { WTBackupError(error, @"无法访问共享素材目录。"); return nil; }
     NSNumber *size = nil;
     if (![url getResourceValue:&size forKey:NSURLFileSizeKey error:error]) return nil;
     if (size.unsignedLongLongValue > maximum) {
@@ -246,9 +251,9 @@ NSDictionary *WTStageBackup(NSURL *url, NSDictionary *current, NSMutableArray<NS
             return nil;
         }
     }
-    for (NSString *key in @[WTKeySwaps, WTGlobalKeyShadow, WTKeyColorMode, WTKeyShadowMode]) {
+    for (NSString *key in @[WTKeySwaps, WTGlobalKeyShadow, WTKeyColorMode, WTKeyShadowMode, WTExpandClipboard]) {
         if (stored[key] && ![stored[key] isEqual:settings[key]]) {
-            WTBackupError(error, @"备份中的换位、配色或阴影设置无效。");
+            WTBackupError(error, @"备份中的换位、配色、阴影或剪贴板设置无效。");
             return nil;
         }
     }

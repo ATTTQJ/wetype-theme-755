@@ -24,8 +24,11 @@ NSArray<NSString *> *WTKeySwapPair(NSDictionary *swap, NSString *panel, NSArray<
 NSString *WTIndividualKeyColorKey(NSString *panel, NSString *key, BOOL dark, NSString *role);
 NSString *WTResourceKeyID(NSString *key);
 NSString *WTIndividualKeyColorStorageKey(NSDictionary *colors, NSString *panel, NSString *key, BOOL dark, NSString *role);
+NSString *WTResolvedKeyColorKey(NSDictionary *colors, NSString *panel, NSString *key, BOOL dark, NSString *role);
 NSString *WTKeyShadowStorageKey(NSDictionary *keys, NSString *key);
 NSString *WTKeyFunctionSlot(NSString *key);
+NSString *WTPanelFunctionSlot(NSString *panel, NSString *key);
+NSString *WTKeyPanelIdentifier(UIView *key);
 NSString *WTLinkedKeyName(NSString *identifier);
 BOOL WTKeyOverlapAllowed(CGRect first, CGRect second, CGRect nativeFirst, CGRect nativeSecond);
 CGRect WTKeyLayoutRect(id value);

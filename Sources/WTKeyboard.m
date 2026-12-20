@@ -37,6 +37,9 @@ static NSUInteger WTLastAppliedKeyCount;
 static __weak UIViewController *WTAppearingController;
 static NSDictionary<NSValue *, NSArray *> *WTPreAppearanceViews;
 static BOOL WTPreAppearanceEditing;
+static UIUserInterfaceStyle WTLastInputStyle;
+static void WTQueueAppearanceRefresh(void);
+static void (*WTOriginalTraitsChanged)(UIViewController *, SEL, UITraitCollection *);
 static NSCache<NSArray *, UIImage *> *WTRenderedIconCache;
 static void (*WTOriginalDidDisappear)(id, SEL, BOOL);
 static void (*WTOriginalDidAppear)(id, SEL, BOOL);
@@ -144,7 +147,7 @@ static NSInteger WTShiftIndex(id key) {
 }
 
 static NSString *WTFunctionSlot(id key) {
-    return WTKeyFunctionSlot(WTKeyName(key));
+    return WTPanelFunctionSlot(WTKeyPanelIdentifier(key), WTKeyName(key));
 }
 
 static UIColor *WTKeySpecificColor(UIView *key, NSString *role) {
@@ -180,7 +183,7 @@ static UIColor *WTKeyShadowColor(UIView *key, SEL selector) {
 
 static UIImage *WTForeground(id key, SEL selector) {
     UIColor *fill = WTKeyFillOverride(key);
-    if (fill && CGColorGetAlpha(fill.CGColor) < 1.0) return nil;
+    if (fill && CGColorGetAlpha(fill.CGColor) < 1.0 && ![WTFunctionSlot(key) isEqual:@"back"]) return nil;
     return WTOriginalForeground(key, selector);
 }
 
@@ -188,10 +191,21 @@ static CGFloat WTItemRadius(id item, SEL selector) {
     return WTOn() ? [WTCurrent[WTRadius] doubleValue] : WTOriginalItemRadius(item, selector);
 }
 
+// STYLE_BACK_GREEN supplies a white arrow. A theme may replace its green
+// background with a nearly white key. Keep the original shape and change only its ink.
+static UIColor *WTBackArrowTint(UIView *key) {
+    if (![WTFunctionSlot(key) isEqual:@"back"]) return nil;
+    UIColor *fill = WTKeyFillOverride(key);
+    CGFloat r, g, b, alpha;
+    if (!fill || ![fill getRed:&r green:&g blue:&b alpha:&alpha]) return nil;
+    CGFloat brightness = alpha * (.299*r + .587*g + .114*b) + (1-alpha) * (WTDark(key) ? .12 : .9);
+    return brightness > .55 ? UIColor.blackColor : UIColor.whiteColor;
+}
+
 static UIColor *WTTextTint(id key, SEL selector) {
     UIView *source = WTOn() ? WTKeyColorSource(key) : key;
     UIColor *original = WTOriginalTint(source, selector);
-    return WTOn() ? (WTKeySpecificColor(source, @"tint") ?: (original ? WTTintForView(key) : nil) ?: original) : original;
+    return WTOn() ? (WTKeySpecificColor(source, @"tint") ?: WTBackArrowTint(key) ?: (original ? WTTintForView(key) : nil) ?: original) : original;
 }
 
 static UIColor *WTSubTextTint(id key, SEL selector) {
@@ -383,14 +397,20 @@ static NSCache<NSArray *, UIImage *> *WTKeyboardRenderedIcons(void) {
 
 static UIImage *WTKeyIcon(id key, SEL selector) {
     UIImage *original = WTOriginalIcon(key, selector);
-    if (!WTOn() || ![original isKindOfClass:UIImage.class]) return original;
+    if (!WTOn()) return original;
+    if (![original isKindOfClass:UIImage.class]) {
+        if (![WTFunctionSlot(key) isEqual:@"back"]) return original;
+        original = [UIImage imageNamed:@"icon_keys_return" inBundle:NSBundle.mainBundle
+                 compatibleWithTraitCollection:((UIView *)key).traitCollection];
+        if (!original) return nil;
+    }
     NSString *name = WTKeyName(key);
     NSString *slot = nil;
     if ([name isEqualToString:@"DEL"]) {
         slot = WTHighlighted(key) ? @"deletePressed" : @"delete";
     } else if ([name isEqualToString:@"EMOTION"]) {
         slot = @"emoji";
-    } else if ([name isEqualToString:@"CHANGE"]) {
+    } else if ([WTPanelFunctionSlot(WTKeyPanelIdentifier(key), name) isEqual:@"language"]) {
         slot = @"language";
     } else if ([name isEqualToString:@"SWITCH"]) {
         slot = @"globe";
@@ -405,13 +425,13 @@ static UIImage *WTKeyIcon(id key, SEL selector) {
     NSNumber *size = slot ? WTElementMetric(WTCurrent, slot, @"iconSize") : nil;
     CGFloat limit = size ? MIN(size.doubleValue, MIN(CGRectGetWidth([key bounds]), CGRectGetHeight([key bounds])) - 2) : 18;
     BOOL explicitSize = limit >= 4 && size != nil;
-    UIColor *specific = WTKeySpecificTint(key);
+    UIColor *specific = WTKeySpecificTint(key) ?: WTBackArrowTint(key);
     if (!custom && !explicitSize && !specific) return original;
 
     CGSize canvas = explicitSize ? CGSizeMake(limit, limit) : original.size;
     NSArray *cacheKey = @[original, custom ?: NSNull.null, @(original.renderingMode), @(explicitSize),
                           @(canvas.width), @(canvas.height), @(limit), specific ?: NSNull.null,
-                          UITraitCollection.currentTraitCollection];
+                          @(WTDark(key)), @(WTShiftIndex(key))];
     NSCache<NSArray *, UIImage *> *cache = WTKeyboardRenderedIcons();
     UIImage *result = [cache objectForKey:cacheKey];
     if (result) return result;
@@ -419,7 +439,11 @@ static UIImage *WTKeyIcon(id key, SEL selector) {
     UIImage *rendered = WTFitIcon(custom, canvas, explicitSize ? 1 : 0.82, limit);
     result = rendered ?: (explicitSize ?
         [WTFitIcon(original, canvas, 1, limit) imageWithRenderingMode:original.renderingMode] : original) ?: original;
-    if (specific) result = [result imageWithTintColor:specific renderingMode:UIImageRenderingModeAlwaysOriginal];
+    if (specific) {
+        // The English-state PNG ships in full color whereas the Chinese one is a template.
+        result = [[result imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]
+                    imageWithTintColor:specific renderingMode:UIImageRenderingModeAlwaysOriginal];
+    }
     if (result && result != original) {
         [cache setObject:result forKey:cacheKey
                     cost:WTImageByteCost(result) + WTImageByteCost(original) + WTImageByteCost(custom)];
@@ -568,6 +592,52 @@ static UIImage *WTInvisibleToolbarImage(void) {
     return image;
 }
 
+// The native light Logo has opaque white strokes on a colored disk.
+// Preserve that second tone, including partially covered edge pixels.
+static UIImage *WTTintedLogo(UIImage *source, UIColor *tint, BOOL dark) {
+    NSCache *cache = WTKeyboardRenderedIcons();
+    NSArray *key = @[@"brand", source, tint, @(dark)];
+    UIImage *hit = [cache objectForKey:key];
+    if (hit) return hit;
+    CGImageRef cg = source.CGImage;
+    size_t w = cg ? CGImageGetWidth(cg) : 0, h = cg ? CGImageGetHeight(cg) : 0;
+    CGFloat r, g, b, a;
+    if (!w || !h || w > 512 || h > 512 || ![tint getRed:&r green:&g blue:&b alpha:&a])
+        return [source imageWithTintColor:tint renderingMode:UIImageRenderingModeAlwaysOriginal];
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, 4*w, space,
+                                            kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    if (!ctx) return source;
+    CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), cg);
+    uint8_t *pixels = CGBitmapContextGetData(ctx);
+    BOOL colored = NO;
+    for (size_t i = 0; i < w*h; ++i) {
+        uint8_t *p = pixels + i*4;
+        if (p[3] > 200 && MAX(p[0], MAX(p[1], p[2])) - MIN(p[0], MIN(p[1], p[2])) > 40) {
+            colored = YES;
+            break;
+        }
+    }
+    CGFloat ink = .299*r + .587*g + .114*b > .72 ? .12 : 1;
+    for (size_t i = 0; i < w*h; ++i) {
+        uint8_t *p = pixels + i*4;
+        if (!p[3]) continue;
+        CGFloat white = colored ? MAX(0, (MIN(p[0], MIN(p[1], p[2])) / (CGFloat)p[3] - .2) / .8) : 0;
+        p[3] = (uint8_t)round(p[3] * a);
+        p[0] = (uint8_t)round(p[3] * ((1-white)*r + white*ink));
+        p[1] = (uint8_t)round(p[3] * ((1-white)*g + white*ink));
+        p[2] = (uint8_t)round(p[3] * ((1-white)*b + white*ink));
+    }
+    CGImageRef output = CGBitmapContextCreateImage(ctx);
+    UIImage *image = output ? [UIImage imageWithCGImage:output scale:source.scale orientation:source.imageOrientation] : source;
+    CGImageRelease(output);
+    CGContextRelease(ctx);
+    image = [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    [cache setObject:image forKey:key cost:WTImageByteCost(image)];
+    return image;
+}
+
 static UIImage *WTToolbarReplacement(UIButton *control, NSString *slot, UIImage *base, UIControlState state) {
     if (!WTOn() || !base) return nil;
     if (WTIsLogoSlot(slot) && WTLogoUsesCaption(control)) return WTInvisibleToolbarImage();
@@ -588,12 +658,13 @@ static UIImage *WTToolbarReplacement(UIButton *control, NSString *slot, UIImage 
                                             CGRectGetWidth(control.bounds) : 36) : 18;
     CGSize canvas = size ? CGSizeMake(limit, limit) : base.size;
     NSArray *dimensions = @[@(canvas.width), @(canvas.height), size ?: @0];
-    NSArray *key = @[custom ?: base, dimensions, tint ?: NSNull.null];
+    NSArray *key = @[slot, custom ?: base, dimensions, tint ?: NSNull.null, @(WTDark(control)), @(custom != nil)];
     UIImage *image = [cache objectForKey:key];
     if (!image) {
-        image = tint && !custom && !size ? base : WTFitIcon(custom ?: base, canvas, size ? 1 : 0.81, limit);
-        if (tint) image = [image imageWithTintColor:tint renderingMode:UIImageRenderingModeAlwaysOriginal];
-        else if (!custom) image = [image imageWithRenderingMode:base.renderingMode];
+        UIImage *source = tint && !custom ? WTTintedLogo(base, tint, WTDark(control)) : custom ?: base;
+        image = tint && !custom && !size ? source : WTFitIcon(source, canvas, size ? 1 : 0.81, limit);
+        if (tint && custom) image = [image imageWithTintColor:tint renderingMode:UIImageRenderingModeAlwaysOriginal];
+        else if (!custom && !tint) image = [image imageWithRenderingMode:base.renderingMode];
         if (image) [cache setObject:image forKey:key cost:WTImageByteCost(image)];
     }
     return image;
@@ -1053,6 +1124,11 @@ static void WTUpdateLogoCaption(UIButton *button, NSString *slot) {
     BOOL dark = WTDark(button);
     UIColor *textColor = WTElementColor(WTCurrent, dark, @"brand", @"textTint") ?: WTTintForView(button) ?: UIColor.labelColor;
     UIColor *iconColor = WTElementColor(WTCurrent, dark, @"brand", @"tint");
+    if (glyph && iconColor && (glyph != WTThemeImage(WTCurrent, @"brand") ||
+                              [WTCurrent[WTIconAssets][@"brand"][@"hidden"] boolValue])) {
+        glyph = WTTintedLogo(glyph, iconColor, dark);
+        iconColor = nil;
+    }
     WTDrawCaptionInColumn(overlay, caption, font, glyph, textColor, iconColor, iconSize, column, gap);
     CGFloat w = MIN(width, backdropWidth);
     CGFloat h = MIN(height, WTCaptionMetric(@"logoText", @"backgroundHeight", 30));
@@ -1193,6 +1269,11 @@ static BOOL WTKeyboardViewFlag(id view, SEL selector) {
 
 static void WTInputLayout(UIView *view, SEL selector) {
     WTOriginalInputLayout(view, selector);
+    UIUserInterfaceStyle style = view.traitCollection.userInterfaceStyle;
+    if (view.window && style != UIUserInterfaceStyleUnspecified) {
+        if (WTLastInputStyle && style != WTLastInputStyle) WTQueueAppearanceRefresh();
+        WTLastInputStyle = style;
+    }
     if (view.window && WTInputRoot != view) {
         WTInputRoot = view;
         WTObserveVisibleSettings();
@@ -1417,8 +1498,9 @@ static void WTRefreshThemedView(UIView *view, WTRefreshableView kind) {
     switch (kind) {
         case WTRefreshKey:
             WTUpdateAppearance(view, @"setNeedsUpdateAppearance");
-            if (WTReturnKeyClass && [view isKindOfClass:WTReturnKeyClass])
-                WTUpdateAppearance(view, @"setNeedsUpdateMainTitle");
+            WTUpdateAppearance(view, @"setNeedsUpdateBackgroundColor");
+            WTUpdateAppearance(view, @"updateTintColor");
+            WTUpdateAppearance(view, @"setNeedsUpdateMainTitle");
             WTUpdateAppearance(view, @"setNeedsUpdateTitleFont");
             WTUpdateAppearance(view, @"setNeedsUpdateImage");
             WTStyleKeyLabels(view);
@@ -1465,6 +1547,36 @@ static void WTCollectAppearanceViews(UIView *view, NSMutableDictionary<NSValue *
 static UIView *WTVisibleKeyboardRoot(void) {
     UIView *controllerView = WTKeyboardController.viewIfLoaded;
     return controllerView.window ? controllerView : (WTInputRoot.window ? WTInputRoot : nil);
+}
+
+// UIKit propagates traits through the keyboard in stages. Repaint once after
+// propagation even when the revision and the view instances have not changed.
+static void WTQueueAppearanceRefresh(void) {
+    static BOOL queued;
+    if (queued || !WTOn()) return;
+    queued = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        queued = NO;
+        [WTRenderedIconCache removeAllObjects];
+        WTPreAppearanceViews = nil;
+        WTLastAppliedRoot = nil;
+        UIView *root = WTVisibleKeyboardRoot();
+        if (!root || !WTOn()) return;
+        [UIView performWithoutAnimation:^{
+            [WTInputRoot setNeedsLayout];
+            [root layoutIfNeeded];
+            NSUInteger updated = 0;
+            WTRefreshView(root, nil, &updated);
+            [root layoutIfNeeded];
+            WTTrace(@"深浅色切换 整体刷新=%lu", (unsigned long)updated);
+        }];
+    });
+}
+
+static void WTTraitsChanged(UIViewController *controller, SEL selector, UITraitCollection *previous) {
+    WTOriginalTraitsChanged(controller, selector, previous);
+    if (previous && [controller.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previous])
+        WTQueueAppearanceRefresh();
 }
 
 static void WTUpdateLayoutSession(void) {
@@ -1666,8 +1778,41 @@ static void WTKeyboardDidDisappear(id controller, SEL selector, BOOL animated) {
     WTAppearingController = nil;
     WTPreAppearanceViews = nil;
     WTInputRoot = nil;
+    WTLastInputStyle = UIUserInterfaceStyleUnspecified;
     WTLog(@"键盘已收起");
     WTFlushDiagnostics();
+}
+
+static id (*WTOriginalPasteboardModels)(id, SEL, id);
+static ptrdiff_t WTFullListOffset;
+
+static id WTPasteboardModels(id view, SEL selector, id table) {
+    if (![WTCurrent[WTExpandClipboard] boolValue] || !NSThread.isMainThread)
+        return WTOriginalPasteboardModels(view, selector, table);
+    // Only override the native request for the duration of model creation.
+    // Neither keep the returned items nor change the user's native expansion state.
+    BOOL *flag = (BOOL *)((uint8_t *)(__bridge void *)view + WTFullListOffset);
+    BOOL previous = *flag;
+    @try {
+        *flag = YES;
+        return WTOriginalPasteboardModels(view, selector, table);
+    } @finally {
+        *flag = previous;
+    }
+}
+
+static void WTInstallClipboardOption(void) {
+    Class type = NSClassFromString(@"WBPasteboardListView");
+    SEL selector = NSSelectorFromString(@"cellModelsForTableView:");
+    Method method = type ? class_getInstanceMethod(type, selector) : NULL;
+    Ivar full = type ? class_getInstanceVariable(type, "_requestFullList") : NULL;
+    if (!method || strcmp(method_getTypeEncoding(method), "@24@0:8@16") ||
+        !full || !ivar_getTypeEncoding(full) || strcmp(ivar_getTypeEncoding(full), @encode(BOOL))) return;
+    ptrdiff_t offset = ivar_getOffset(full);
+    if (offset < (ptrdiff_t)sizeof(void *) || (size_t)offset + sizeof(BOOL) > class_getInstanceSize(type)) return;
+    WTFullListOffset = offset;
+    WTOriginalPasteboardModels = (id (*)(id, SEL, id))method_getImplementation(method);
+    class_replaceMethod(type, selector, (IMP)WTPasteboardModels, method_getTypeEncoding(method));
 }
 
 void WTInstallKeyboardTheme(void) {
@@ -1682,6 +1827,15 @@ void WTInstallKeyboardTheme(void) {
         NSClassFromString(@"WBInputViewController"), @selector(viewDidDisappear:),
         (IMP)WTKeyboardDidDisappear, 'v', 3);
     WTCurrent = WTReadKeyboardSettings(NULL);
+    WTInstallClipboardOption();
+    Class controller = NSClassFromString(@"WBInputViewController");
+    SEL traits = @selector(traitCollectionDidChange:);
+    Method method = controller ? class_getInstanceMethod(controller, traits) : NULL;
+    if (method && !strcmp(method_getTypeEncoding(method), "v24@0:8@16")) {
+        WTOriginalTraitsChanged = (void (*)(UIViewController *, SEL, UITraitCollection *))method_getImplementation(method);
+        class_replaceMethod(controller, traits, (IMP)WTTraitsChanged, method_getTypeEncoding(method));
+    }
+    WTLog(@"外观变化监听=%d 剪贴板完整列表支持=%d", WTOriginalTraitsChanged != NULL, WTOriginalPasteboardModels != NULL);
     Class key = NSClassFromString(@"WBKeyView");
     WTKeyboardKeyClass = key;
     WTFunctionToolbarClass = NSClassFromString(@"WBFunctionToolBar");
@@ -1790,12 +1944,22 @@ void WTInstallKeyboardTheme(void) {
     WTOriginalBottomPanelAnimating = (void (*)(UIView *, SEL, BOOL))WTReplaceMethod(mainInput,
         NSSelectorFromString(@"setAnimatingBottomPanel:"), (IMP)WTBottomPanelAnimating, 'v', 3);
     WTInstallClickSound();
-    static int reloadToken;
+    static int reloadToken, recoveryToken;
     NSString *notification = WTReloadNotificationName();
     uint32_t status = NOTIFY_STATUS_INVALID_NAME;
     if (notification) {
         status = notify_register_dispatch(notification.UTF8String, &reloadToken, dispatch_get_main_queue(),
             ^(__unused int token) { WTReloadKeyboard(@"notification", YES); });
+        notify_register_dispatch([notification stringByAppendingString:@".recovered"].UTF8String,
+            &recoveryToken, dispatch_get_main_queue(), ^(__unused int token) {
+                WTLastReadSettings = nil;
+                WTLastAppliedRoot = nil;
+                WTPreAppearanceViews = nil;
+                WTPurgeKeyboardThemeCaches();
+                WTStopObservingSettings();
+                if (WTVisibleKeyboardRoot()) WTObserveVisibleSettings();
+                WTReloadKeyboard(@"recovered", NO);
+            });
     }
     NSString *editNotification = WTKeyLayoutNotification();
     if (editNotification) {
