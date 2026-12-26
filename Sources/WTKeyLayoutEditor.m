@@ -1,5 +1,11 @@
 #import "WTKeyLayout.h"
+#import "WTPreviewHintPolicy.h"
+#import "WTIdlePolicy.h"
+#import "WTRuntimeWorkPolicy.h"
+#import "WTTouchRoutingPolicy.h"
 #import "WTTheme.h"
+#import "WTSkinSurface.h"
+#import "WTKeyLegends.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <math.h>
@@ -10,17 +16,37 @@
 @property(nonatomic, copy) NSString *identifier;
 @property(nonatomic, copy) NSDictionary<NSString *, UIView *> *views;
 @property(nonatomic, copy) NSDictionary<NSString *, NSValue *> *nativeFrames;
+@property(nonatomic, copy) NSDictionary<NSString *, NSValue *> *touchFrames;
+@property(nonatomic, copy) NSDictionary *removed;
 @property(nonatomic, copy) NSDictionary<NSString *, NSValue *> *appliedFrames;
 @property(nonatomic, copy) NSDictionary<NSString *, NSString *> *frameSources;
 @property(nonatomic, copy) NSDictionary<NSString *, NSString *> *colorSources;
 @property(nonatomic, copy) NSDictionary<NSString *, UIView *> *replacementButtons;
+@property(nonatomic) BOOL plainPanelClean;
 @property(nonatomic) CGRect previewBounds;
 @property(nonatomic, copy) NSDictionary<NSString *, NSValue *> *previewSourceFrames;
 @property(nonatomic, copy) NSDictionary<NSString *, NSArray *> *previewGeometry;
+@property(nonatomic, copy) NSDictionary<NSString *, NSValue *> *previewEffectiveFrames;
+@property(nonatomic, copy) NSDictionary<NSString *, NSNumber *> *previewHintVisibility;
+@property(nonatomic, copy) NSDictionary *previewChrome;
+@property(nonatomic, strong) NSDictionary *capScaleSettings;
+@property(nonatomic, copy) NSDictionary<NSString *, NSNumber *> *capScales;
+@property(nonatomic, copy) NSDictionary<NSString *, NSValue *> *capCellFrames;
+@property(nonatomic, copy) NSDictionary<NSString *, NSValue *> *capCells;
+@property(nonatomic) CGRect capCellBounds;
 @end
 
 @implementation WTNativePanelKeys
 @end
+
+@interface WTKeyShadowRenderStamp : NSObject
+@property(nonatomic) CGRect frame, outline;
+@property(nonatomic) CGFloat corner;
+@property(nonatomic, copy) NSDictionary *style;
+@end
+@implementation WTKeyShadowRenderStamp
+@end
+static char WTKeyShadowStampKey;
 
 @interface WTActionTemplate : NSObject
 @property(nonatomic, strong) id config;
@@ -77,10 +103,35 @@ static NSDictionary *WTLinkedFrames;
 static NSArray<NSDictionary *> *WTSwaps;
 static NSMutableDictionary<NSString *, WTActionTemplate *> *WTActionTemplates;
 static NSDictionary *WTLayoutThemeSettings;
+static BOOL WTLayoutCapSizing;
+
+static void WTUseLayoutSettings(NSDictionary *settings) {
+    if (settings == WTLayoutThemeSettings) return;
+    WTLayoutThemeSettings = settings;
+    WTLayoutCapSizing = [settings[WTEnabled] boolValue] && WTKeyCapSizingActive(settings);
+}
+
+static BOOL WTLayoutInputsChanged(NSDictionary *previous, NSDictionary *next) {
+    if (previous == next) return NO;
+    static NSArray *fields;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fields = @[WTEnabled, WTKeyCapScale, WTLetterKeyCapScale, WTFunctionKeyCapScale,
+            WTSpaceKeyCapScale, WTKeyCapOverrides, WTKeyRemovals, WTKeyHitAreas,
+            WTSkinLegends, WTSkinLayers, WTKeyLayouts, WTKeyReplacementText,
+            WTLinkedKeyLayouts, WTKeyAppearance, WTKeySwaps, WTKeyShadowMode, WTGlobalKeyShadow];
+    });
+    for (NSString *field in fields) {
+        id before = previous[field], after = next[field];
+        if (before != after && ![before isEqual:after]) return YES;
+    }
+    return NO;
+}
 static __weak UIInputViewController *WTLayoutController;
 static __weak UIView *WTEditorRoot;
 static WTKeyInspector *WTInspector;
 static BOOL WTEditing;
+static NSHashTable<UIView *> *WTCustomInputPanels;
 static char WTPanelStateKey, WTSelectionViewKey, WTReplacementStamp, WTForegroundAlpha, WTKeyShadowLayer, WTAliasDestination;
 static Class WTKeyViewClass, WTPanelClass;
 static void (*WTNativePanelLayout)(UIView *, SEL);
@@ -88,12 +139,30 @@ static void (*WTNativeRootLayout)(UIView *, SEL);
 static UIView *(*WTNativeKeyAtPoint)(id, SEL, CGPoint, UIEvent *);
 static UIView *(*WTNativePanelHit)(UIView *, SEL, CGPoint, UIEvent *);
 
+static char WTRemovedAlpha, WTNativeHintGateKey, WTHintPublishPendingKey;
+static __weak UIView *WTLatestPreviewPanel;
+static BOOL WTChromeResampleQueued;
+static Ivar WTNativeSubLabelIvar;
+static BOOL (*WTOriginalShouldShowUpTitle)(id, SEL, UIView *);
+static void WTSetRemoved(UIView *view, BOOL removed) {
+    NSNumber *alpha = objc_getAssociatedObject(view, &WTRemovedAlpha);
+    if (removed) {
+        if (!alpha || view.alpha > .01)
+            objc_setAssociatedObject(view, &WTRemovedAlpha, @(view.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (view.alpha) view.alpha = 0;
+        [objc_getAssociatedObject(view, &WTKeyShadowLayer) removeFromSuperlayer];
+    } else if (alpha) {
+        if (!view.alpha) view.alpha = alpha.doubleValue;
+        objc_setAssociatedObject(view, &WTRemovedAlpha, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
 static NSString *WTNearestKey(NSDictionary<NSString *, UIView *> *views, CGPoint point, BOOL includeDisabled) {
     NSString *nearest = nil;
     CGFloat best = CGFLOAT_MAX;
     for (NSString *key in views) {
         UIView *view = views[key];
-        if ((!includeDisabled && !view.userInteractionEnabled) || view.hidden || !CGRectContainsPoint(view.frame, point)) continue;
+        if ((!includeDisabled && !view.userInteractionEnabled) || view.hidden || view.alpha < .05 || !CGRectContainsPoint(view.frame, point)) continue;
         CGFloat distance = hypot(CGRectGetMidX(view.frame) - point.x, CGRectGetMidY(view.frame) - point.y);
         if (distance < best || (distance == best && [key compare:nearest] == NSOrderedAscending)) {
             nearest = key;
@@ -119,9 +188,16 @@ static NSString *WTLayoutKeyName(UIView *view) {
 }
 
 static NSString *WTLayoutKeyID(UIView *view) {
-    NSInteger tag = WTIntegerProperty(WTObject(view, NSSelectorFromString(@"item")), @selector(tag));
-    NSString *name = WTLayoutKeyName(view);
-    return name.length && tag != NSNotFound ? [NSString stringWithFormat:@"%ld:%@", (long)tag, name] : nil;
+    id item = WTObject(view, NSSelectorFromString(@"item"));
+    NSInteger tag = WTIntegerProperty(item, @selector(tag));
+    NSString *name = WTObject(WTObject(item, NSSelectorFromString(@"config")), NSSelectorFromString(@"name"));
+    if (tag == NSNotFound || ![name isKindOfClass:NSString.class] || !name.length) return nil;
+    static char keyIDStamp;
+    NSArray *stamp = objc_getAssociatedObject(view, &keyIDStamp);
+    if (stamp && [stamp[0] integerValue] == tag && [stamp[1] isEqualToString:name]) return stamp[2];
+    NSString *keyID = [NSString stringWithFormat:@"%ld:%@", (long)tag, name];
+    objc_setAssociatedObject(view, &keyIDStamp, @[@(tag), [name copy], keyID], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return keyID;
 }
 
 static NSString *WTLayoutKeyCaption(UIView *view) {
@@ -143,7 +219,8 @@ static NSDictionary<NSString *, UIView *> *WTEditableKeys(UIView *panel) {
     NSMutableDictionary *views = [NSMutableDictionary new];
     NSMutableSet *duplicates = [NSMutableSet new];
     for (UIView *view in panel.subviews) {
-        if (![view isKindOfClass:WTKeyViewClass] || objc_getAssociatedObject(view, &WTReplacementStamp) || view.hidden || view.alpha < .05 ||
+        if (![view isKindOfClass:WTKeyViewClass] || objc_getAssociatedObject(view, &WTReplacementStamp) || view.hidden ||
+            (view.alpha < .05 && !objc_getAssociatedObject(view, &WTRemovedAlpha)) ||
             CGRectIsEmpty(view.frame) || !CGAffineTransformIsIdentity(view.transform)) continue;
         NSString *key = WTLayoutKeyID(view);
         if (!key || [duplicates containsObject:key]) continue;
@@ -157,99 +234,14 @@ static NSDictionary<NSString *, UIView *> *WTEditableKeys(UIView *panel) {
     return views;
 }
 
-static CGRect WTLayoutScale(CGRect rect, CGRect bounds) {
-    return CGRectMake(bounds.origin.x + rect.origin.x * bounds.size.width,
-                      bounds.origin.y + rect.origin.y * bounds.size.height,
-                      rect.size.width * bounds.size.width, rect.size.height * bounds.size.height);
-}
-
-static CGRect WTLayoutNormalize(CGRect frame, CGRect bounds) {
-    return CGRectMake((frame.origin.x - bounds.origin.x) / bounds.size.width,
-                      (frame.origin.y - bounds.origin.y) / bounds.size.height,
-                      frame.size.width / bounds.size.width, frame.size.height / bounds.size.height);
-}
-
-static BOOL WTFramesFit(NSDictionary<NSString *, NSValue *> *frames, NSDictionary<NSString *, NSValue *> *native,
-                        NSSet<NSString *> *changed, CGRect bounds) {
-    for (NSString *key in changed) {
-        CGRect rect = frames[key].CGRectValue;
-        if (rect.size.width < 18 || rect.size.height < 22 || !CGRectContainsRect(CGRectInset(bounds, -.01, -.01), rect)) return NO;
-        for (NSString *other in frames) {
-            if ([other isEqual:key]) continue;
-            if (!WTKeyOverlapAllowed(rect, frames[other].CGRectValue, native[key].CGRectValue, native[other].CGRectValue)) return NO;
-        }
-    }
-    return YES;
-}
-
-static void WTExchange(NSMutableDictionary *values, NSString *left, NSString *right) {
-    id previous = values[left];
-    values[left] = values[right];
-    values[right] = previous;
-}
-
 static NSDictionary<NSString *, NSValue *> *WTResolveFrames(UIView *panel, WTNativePanelKeys *state, NSDictionary *layout,
                     NSDictionary *linked, NSArray<NSDictionary *> *swaps, NSDictionary *requiredSwap, BOOL publish) {
-    NSMutableDictionary *frames = [state.nativeFrames mutableCopy];
-    NSMutableSet *changed = [NSMutableSet new];
-    for (NSString *key in state.views) {
-        CGRect rect = WTKeyLayoutRect(layout[key]);
-        if (CGRectIsNull(rect)) continue;
-        frames[key] = [NSValue valueWithCGRect:WTLayoutScale(rect, panel.bounds)];
-        [changed addObject:key];
-    }
-    if (!WTFramesFit(frames, state.nativeFrames, changed, panel.bounds)) return nil;
-    NSArray *keys = state.views.allKeys;
-    NSDictionary *roles = swaps.count ? WTQWERTYKeyRoles(keys) : nil;
-    NSMutableSet *paired = [NSMutableSet new];
-    for (NSDictionary *swap in swaps) {
-        NSArray *pair = WTKeySwapPair(swap, state.identifier, keys, roles);
-        if (pair) [paired addObjectsFromArray:pair];
-    }
-    NSMutableSet *inherited = [NSMutableSet new];
-    for (NSString *key in [keys sortedArrayUsingSelector:@selector(compare:)]) {
-        if ([changed containsObject:key] || [paired containsObject:key]) continue;
-        NSString *name = WTLinkedKeyName(key);
-        NSArray *delta = name ? linked[name] : nil;
-        if (!delta || [inherited containsObject:name]) continue;
-        CGRect base = WTLayoutNormalize(state.nativeFrames[key].CGRectValue, panel.bounds);
-        CGRect rect = CGRectMake(base.origin.x + [delta[0] doubleValue], base.origin.y + [delta[1] doubleValue],
-                                base.size.width + [delta[2] doubleValue], base.size.height + [delta[3] doubleValue]);
-        if (CGRectIsNull(WTKeyLayoutRect(WTKeyLayoutRectValues(rect)))) continue;
-        NSValue *previous = frames[key];
-        frames[key] = [NSValue valueWithCGRect:WTLayoutScale(rect, panel.bounds)];
-        if (WTFramesFit(frames, state.nativeFrames, [NSSet setWithObject:key], panel.bounds)) [inherited addObject:name];
-        else frames[key] = previous;
-    }
-    NSMutableDictionary *frameSources = [NSMutableDictionary new], *colorSources = [NSMutableDictionary new];
-    NSMutableDictionary *reference = [state.nativeFrames mutableCopy];
-    for (NSDictionary *swap in swaps) {
-        NSArray *pair = WTKeySwapPair(swap, state.identifier, keys, roles);
-        if (!pair) {
-            if (swap == requiredSwap && [swap[@"panel"] isEqual:state.identifier]) return nil;
-            continue;
-        }
-        NSString *left = pair.firstObject, *right = pair.lastObject;
-        WTExchange(frames, left, right);
-        WTExchange(reference, left, right);
-        if (!WTFramesFit(frames, reference, [NSSet setWithArray:pair], panel.bounds)) {
-            if (swap == requiredSwap) return nil;
-            WTExchange(frames, left, right);
-            WTExchange(reference, left, right);
-            continue;
-        }
-        if (!frameSources[left]) frameSources[left] = left;
-        if (!frameSources[right]) frameSources[right] = right;
-        WTExchange(frameSources, left, right);
-        if ([swap[@"keepColors"] boolValue]) {
-            if (!colorSources[left]) colorSources[left] = left;
-            if (!colorSources[right]) colorSources[right] = right;
-            WTExchange(colorSources, left, right);
-        }
-    }
-    if (publish) {
-        state.frameSources = frameSources;
-        state.colorSources = colorSources;
+    NSMutableDictionary *sources = [NSMutableDictionary new], *colors = [NSMutableDictionary new];
+    NSDictionary *frames = WTVisibleKeyGeometry(panel.bounds, state.identifier, state.nativeFrames,
+        layout, linked, swaps, requiredSwap, sources, colors, state.removed);
+    if (publish && frames) {
+        state.frameSources = sources;
+        state.colorSources = colors;
     }
     return frames;
 }
@@ -262,10 +254,114 @@ static void WTInvalidateNativeHitMap(UIView *panel) {
         ((void (*)(id, SEL))objc_msgSend)(layout, selector);
 }
 
-static void WTDecorateKeyForeground(UIView *key, BOOL hide) {
+static NSString *WTLegendLabelText(UIView *key, NSString *name) {
+    id label = WTObject(key, NSSelectorFromString(name));
+    id text = WTObject(label, @selector(text));
+    if ([text isKindOfClass:NSString.class] && [text length]) return text;
+    id attributed = WTObject(label, @selector(attributedText));
+    return [attributed isKindOfClass:NSAttributedString.class] ? [attributed string] : nil;
+}
+
+// Do not invoke subLabel here: its native accessor lazily constructs labels,
+// including for keys where the user has disabled hints. Read only an existing
+// ivar with a checked object type. No hint text is persisted.
+static NSInteger WTObservedNativeHint(UIView *key) {
+    if (!WTNativeSubLabelIvar || key.hidden || key.alpha < .05 ||
+        objc_getAssociatedObject(key, &WTRemovedAlpha)) return WTPreviewHintUnknown;
+    NSNumber *gate = objc_getAssociatedObject(key, &WTNativeHintGateKey);
+    if (gate && !gate.boolValue) return WTPreviewHintHidden;
+    id native = object_getIvar(key, WTNativeSubLabelIvar);
+    if (!native) return WTPreviewHintHidden;
+    if (![native isKindOfClass:UIView.class]) return WTPreviewHintUnknown;
+    UIView *label = native;
+    if (!label.superview || label.hidden || label.layer.hidden || ![label isDescendantOfView:key]) return WTPreviewHintHidden;
+    // WTDecorateKeyForeground masks native ink for skin overrides using alpha.
+    // That is not evidence that the official upper-symbol option is disabled.
+    NSNumber *originalAlpha = objc_getAssociatedObject(label, &WTForegroundAlpha);
+    CGFloat inkAlpha = label.alpha <= .01 && originalAlpha ? originalAlpha.doubleValue : label.alpha;
+    if (inkAlpha < .01 || (label.layer.opacity < .01 && !originalAlpha)) return WTPreviewHintHidden;
+    for (UIView *parent = label.superview; parent && parent != key; parent = parent.superview) {
+        if (parent.hidden || parent.alpha < .01 || parent.layer.opacity < .01) return WTPreviewHintHidden;
+    }
+    NSAttributedString *attr = [label isKindOfClass:UILabel.class] ? ((UILabel *)label).attributedText :
+        WTObject(label, @selector(attributedText));
+    NSString *text = [label isKindOfClass:UILabel.class] ? ((UILabel *)label).text :
+        WTObject(label, @selector(text));
+    if ((![text isKindOfClass:NSString.class] || !text.length) &&
+        (![attr isKindOfClass:NSAttributedString.class] || !attr.length)) return WTPreviewHintHidden;
+    UIColor *ink = [attr isKindOfClass:NSAttributedString.class] && attr.length ?
+        [attr attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL] : nil;
+    if (!ink && [label isKindOfClass:UILabel.class]) ink = ((UILabel *)label).textColor;
+    if ([ink isKindOfClass:UIColor.class] && CGColorGetAlpha(ink.CGColor) < .01)
+        return WTPreviewHintHidden;
+    if (CGRectIsEmpty(label.bounds)) return WTPreviewHintUnknown;  // native layout not ready yet
+    CGRect area = [key convertRect:label.bounds fromView:label];
+    if (CGRectIsEmpty(CGRectIntersection(key.bounds, area))) return WTPreviewHintHidden;
+    return WTPreviewHintVisible;
+}
+
+static void WTPublishPanelAppearance(UIView *panel, WTNativePanelKeys *state,
+                                    NSDictionary<NSString *, NSValue *> *frames);
+
+static void WTScheduleHintPublication(UIView *panel) {
+    if (!panel || objc_getAssociatedObject(panel, &WTHintPublishPendingKey)) return;
+    objc_setAssociatedObject(panel, &WTHintPublishPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *weakPanel = panel;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *visible = weakPanel;
+        if (!visible) return;
+        objc_setAssociatedObject(visible, &WTHintPublishPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        WTNativePanelKeys *state = objc_getAssociatedObject(visible, &WTPanelStateKey);
+        if (state.previewEffectiveFrames.count && WTPanelVisible(visible))
+            WTPublishPanelAppearance(visible, state, state.previewEffectiveFrames);
+    });
+}
+
+// Observe the answer the keyboard already made; never replace its decision.
+// 4.0.4(759): WBRootViewManager.shouldShowUpTitleForKeyView: B24@0:8@16
+static BOOL WTObserveShouldShowUpTitle(id owner, SEL selector, UIView *key) {
+    BOOL answer = WTOriginalShouldShowUpTitle(owner, selector, key);
+    if (!NSThread.isMainThread || ![key isKindOfClass:WTKeyViewClass]) return answer;
+    NSNumber *previous = objc_getAssociatedObject(key, &WTNativeHintGateKey);
+    if (!previous || previous.boolValue != answer) {
+        objc_setAssociatedObject(key, &WTNativeHintGateKey, @(answer), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UIView *panel = key.superview;
+        if (objc_getAssociatedObject(panel, &WTPanelStateKey))
+            WTScheduleHintPublication(panel);
+    }
+    return answer;
+}
+
+static void WTDecorateKeyForeground(UIView *key, BOOL replacement, NSDictionary *legend) {
+    static char managed;
+    BOOL active = replacement || legend != nil;
+    BOOL wasActive = objc_getAssociatedObject(key, &managed) != nil;
+    if (!active && !wasActive) return;
+    if (active != wasActive)
+        objc_setAssociatedObject(key, &managed, active ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    WTLegendMask mask = 0;
+    if (replacement) legend = nil;
+    if (legend) {
+        NSString *title = WTLegendLabelText(key, @"label");
+        if (!title) {
+            id value = WTObject(key, NSSelectorFromString(@"mainTextForCurrentState"));
+            if ([value isKindOfClass:NSString.class]) title = value;
+        }
+        UIColor *tint = WTObject(key, NSSelectorFromString(@"tintColorForCurrentState"));
+        BOOL dark = key.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+        CGFloat gap = [WTLayoutThemeSettings[WTGap] doubleValue];
+        CGFloat scale = WTLayoutKeyCapScale(key, WTLayoutThemeSettings);
+        CGRect frame = WTKeyCapRect(key.bounds, gap, scale);
+        CALayer *background = WTObject(key, NSSelectorFromString(@"backgroundLayer"));
+        if (scale != 100 && [background isKindOfClass:CALayer.class])
+            frame = [key.layer convertRect:WTKeyCapLayerRect(key, background, WTLayoutThemeSettings) fromLayer:background];
+        mask = WTUpdateKeyLegends(key, frame, legend, WTLayoutThemeSettings,
+                                   title, WTLegendLabelText(key, @"subLabel"), tint, dark);
+    } else WTUpdateKeyLegends(key, CGRectZero, nil, nil, nil, nil, nil, NO);
     for (NSString *part in @[@"label", @"subLabel", @"imageView"]) {
         UIView *view = WTObject(key, NSSelectorFromString(part));
         if (![view isKindOfClass:UIView.class]) continue;
+        BOOL hide = replacement || (mask & ([part isEqual:@"subLabel"] ? WTLegendHint : WTLegendMain));
         NSNumber *alpha = objc_getAssociatedObject(view, &WTForegroundAlpha);
         if (hide) {
             if (!alpha || view.alpha != 0) objc_setAssociatedObject(view, &WTForegroundAlpha, @(view.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -312,10 +408,40 @@ NSString *WTKeyPanelIdentifier(UIView *key) {
     return state.identifier;
 }
 
+NSInteger WTLayoutKeyCapScale(UIView *key, NSDictionary *settings) {
+    if (settings == WTLayoutThemeSettings ? !WTLayoutCapSizing :
+        (![settings[WTEnabled] boolValue] || !WTKeyCapSizingActive(settings))) return 100;
+    UIView *physical = objc_getAssociatedObject(key, &WTAliasDestination) ?: key;
+    WTNativePanelKeys *state = objc_getAssociatedObject(physical.superview, &WTPanelStateKey);
+    NSString *identifier = WTLayoutKeyID(physical);
+    NSNumber *cached = identifier && state.capScaleSettings == settings ? state.capScales[identifier] : nil;
+    if (cached) return cached.integerValue;
+    NSString *name = identifier ?: WTLayoutKeyName(physical);
+    return WTKeyCapScaleForKey(settings, state.identifier, name, state.views.allKeys);
+}
+
+CGRect WTLayoutKeyCapCell(UIView *key) {
+    UIView *physical = objc_getAssociatedObject(key, &WTAliasDestination) ?: key;
+    WTNativePanelKeys *state = objc_getAssociatedObject(physical.superview, &WTPanelStateKey);
+    NSString *identifier = WTLayoutKeyID(physical);
+    NSValue *cell = identifier ? state.capCells[identifier] : nil;
+    if (!cell || !physical.superview || physical != key) return key.bounds;
+    CGRect result = [physical convertRect:cell.CGRectValue fromView:physical.superview];
+    if (key.clipsToBounds || key.layer.masksToBounds) result = CGRectIntersection(result, key.bounds);
+    return CGRectIsNull(result) || CGRectIsEmpty(result) ? key.bounds : result;
+}
+
 NSString *WTKeyIndividualColorKey(UIView *key, NSDictionary *colors, BOOL dark, NSString *role) {
     WTNativePanelKeys *state = objc_getAssociatedObject(key.superview, &WTPanelStateKey);
     NSString *identifier = state ? WTLayoutKeyID(key) : nil;
     return WTResolvedKeyColorKey(colors, state.identifier, identifier, dark, role);
+}
+
+NSNumber *WTLayoutKeyRadius(UIView *key) {
+    UIView *destination = objc_getAssociatedObject(key, &WTAliasDestination) ?: key;
+    NSString *panel = WTKeyPanelIdentifier(destination);
+    NSDictionary *keys = panel ? WTKeyExtras[panel] : nil;
+    return keys.count ? WTKeyRadiusOverride(keys, WTLayoutKeyID(destination)) : nil;
 }
 
 static NSDictionary *WTKeyShadowStyle(UIView *key) {
@@ -337,6 +463,10 @@ BOOL WTHasCustomKeyShadow(UIView *key) {
 }
 
 void WTDecorateLayoutKey(UIView *key) {
+    if (objc_getAssociatedObject(key, &WTRemovedAlpha)) {
+        WTSetRemoved(key, YES);
+        return;
+    }
     UIView *destination = objc_getAssociatedObject(key, &WTAliasDestination);
     if (destination) {
         CALayer *fill = WTObject(key, NSSelectorFromString(@"backgroundLayer"));
@@ -356,8 +486,23 @@ void WTDecorateLayoutKey(UIView *key) {
     }
     WTNativePanelKeys *state = objc_getAssociatedObject(key.superview, &WTPanelStateKey);
     NSString *identifier = state ? WTLayoutKeyID(key) : nil;
-    if (identifier && state.views[identifier] != key) return;
-    WTDecorateKeyForeground(key, identifier && state.replacementButtons[identifier] != nil);
+    if (identifier && state.views[identifier] != key) {
+        WTDecorateKeyForeground(key, NO, nil);
+        return;
+    }
+    if (identifier && state.previewEffectiveFrames.count) {
+        NSInteger observed = WTObservedNativeHint(key);
+        if (observed != [state.previewHintVisibility[identifier] integerValue])
+            WTScheduleHintPublication(key.superview);
+    }
+    NSDictionary *entries = identifier && [WTLayoutThemeSettings[WTEnabled] boolValue] ?
+        WTLayoutThemeSettings[WTSkinLegends][state.identifier] : nil;
+    NSDictionary *legend = entries.count ? entries[WTLegendStorageKey(entries, identifier)] : nil;
+    if (legend && (WTKeyExtras[state.identifier][identifier][@"action"] ||
+                   WTReplacementTexts[state.identifier][identifier] ||
+                   ([WTLayoutThemeSettings[WTSpaceKey][@"mode"] integerValue] &&
+                    [WTKeyFunctionSlot(identifier) isEqual:@"space"]))) legend = nil;
+    WTDecorateKeyForeground(key, identifier && state.replacementButtons[identifier] != nil, legend);
     CAShapeLayer *shadow = objc_getAssociatedObject(key, &WTKeyShadowLayer);
     NSDictionary *style = WTKeyShadowStyle(key);
     if (!style || !key.layer.superlayer) {
@@ -369,14 +514,23 @@ void WTDecorateLayoutKey(UIView *key) {
         objc_setAssociatedObject(key, &WTKeyShadowLayer, shadow, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     CALayer *background = WTObject(key, NSSelectorFromString(@"backgroundLayer"));
-    CGFloat gap = [WTLayoutThemeSettings[WTEnabled] boolValue] ? [WTLayoutThemeSettings[WTGap] doubleValue] : 0;
     if (![background isKindOfClass:CALayer.class]) background = key.layer;
     CGFloat spread = [style[@"spread"] doubleValue];
-    CGRect outline = [key.layer convertRect:background.bounds fromLayer:background];
-    outline = CGRectInset(outline, gap - spread, gap - spread);
+    CGRect cap = WTKeyCapLayerRect(key, background, WTLayoutThemeSettings);
+    CGRect box = [key.layer convertRect:cap fromLayer:background];
+    CGRect outline = CGRectInset(box, -spread, -spread);
+    CGFloat scale = !CGRectIsEmpty(cap) ? MIN(CGRectGetWidth(box)/CGRectGetWidth(cap), CGRectGetHeight(box)/CGRectGetHeight(cap)) : 1;
     BOOL follows = !style[@"followCorner"] || [style[@"followCorner"] boolValue];
-    CGFloat corner = follows ? MAX(0, background.cornerRadius + spread) : [(style[@"corner"] ?: @9) doubleValue];
+    CGFloat corner = follows ? MAX(0, background.cornerRadius*scale + spread) : [(style[@"corner"] ?: @9) doubleValue];
     corner = MIN(corner, MAX(0, MIN(CGRectGetWidth(outline), CGRectGetHeight(outline)) / 2));
+    WTKeyShadowRenderStamp *stamp = objc_getAssociatedObject(shadow, &WTKeyShadowStampKey);
+    if (stamp && shadow.superlayer == key.layer.superlayer && CGRectEqualToRect(stamp.frame, key.frame) &&
+        CGRectEqualToRect(stamp.outline, outline) && stamp.corner == corner && [stamp.style isEqual:style]) return;
+    if (!stamp) {
+        stamp = [WTKeyShadowRenderStamp new];
+        objc_setAssociatedObject(shadow, &WTKeyShadowStampKey, stamp, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    stamp.frame = key.frame; stamp.outline = outline; stamp.corner = corner; stamp.style = style;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     shadow.frame = key.frame;
@@ -392,9 +546,11 @@ void WTDecorateLayoutKey(UIView *key) {
 static void WTApplyReplacementButtons(UIView *panel, WTNativePanelKeys *state) {
     NSDictionary *texts = WTReplacementTexts[state.identifier];
     NSDictionary *extras = WTKeyExtras[state.identifier];
+    if (!texts.count && !extras.count && !state.replacementButtons.count) return;
     NSMutableDictionary *buttons = [NSMutableDictionary new];
     for (NSString *key in state.views) {
         UIView *view = state.views[key];
+        if (state.removed[key]) continue;
         NSString *action = extras[key][@"action"];
         NSString *text = texts[key];
         WTActionTemplate *source = action ? WTActionTemplates[action] : nil;
@@ -437,12 +593,11 @@ static void WTApplyReplacementButtons(UIView *panel, WTNativePanelKeys *state) {
         if (!buttons[key]) [state.replacementButtons[key] removeFromSuperview];
     }
     state.replacementButtons = buttons;
-    for (UIView *view in state.views.allValues) WTDecorateLayoutKey(view);
 }
 
 static NSDictionary<NSString *, NSArray *> *WTPanelPreviewGeometry(WTNativePanelKeys *state,
     NSDictionary<NSString *, NSValue *> *frames, CGRect bounds) {
-    if (CGRectEqualToRect(bounds, state.previewBounds) && [state.previewSourceFrames isEqualToDictionary:frames])
+    if (state && CGRectEqualToRect(bounds, state.previewBounds) && [state.previewSourceFrames isEqualToDictionary:frames])
         return state.previewGeometry;
 
     NSMutableDictionary<NSString *, NSArray *> *result = [NSMutableDictionary new];
@@ -460,23 +615,33 @@ static NSDictionary<NSString *, NSArray *> *WTPanelPreviewGeometry(WTNativePanel
     state.previewBounds = bounds;
     state.previewSourceFrames = frames;
     state.previewGeometry = result;
-    return state.previewGeometry;
+    return result;
 }
 
-static void WTApplyPanelFrames(UIView *panel) {
+static void WTApplyPanelFrames(UIView *panel, BOOL justCapturedNativeFrames) {
     WTNativePanelKeys *state = objc_getAssociatedObject(panel, &WTPanelStateKey);
     if (!state) return;
     state.frameSources = nil;
     state.colorSources = nil;
     NSDictionary *layout = WTLayouts[state.identifier];
     NSDictionary<NSString *, NSValue *> *frames = state.nativeFrames;
-    if (layout.count || WTLinkedFrames.count || WTSwaps.count) {
+    NSDictionary *savedRemovals = [WTLayoutThemeSettings[WTEnabled] boolValue] ?
+        WTLayoutThemeSettings[WTKeyRemovals][state.identifier] : nil;
+    NSDictionary *removed = savedRemovals.count ? WTLocalRemovals(savedRemovals, state.views.allKeys) : @{};
+    BOOL removalChanged = ![removed isEqual:state.removed ?: @{}];
+    state.removed = removed;
+    if (layout.count || WTLinkedFrames.count || WTSwaps.count || removed.count) {
         frames = WTResolveFrames(panel, state, layout, WTLinkedFrames, WTSwaps, nil, YES) ?: frames;
     }
-    NSMutableDictionary *applied = [NSMutableDictionary new];
+    // A fresh native snapshot contains the exact frames currently on these
+    // views. With no changed frames/removals there is nothing to re-apply.
+    BOOL inspectFrames = WTPanelNeedsFramePass(justCapturedNativeFrames, frames == state.nativeFrames,
+                                               removed.count != 0, removalChanged);
+    NSMutableDictionary *applied = inspectFrames ? [NSMutableDictionary new] : nil;
     BOOL changed = NO;
-    for (NSString *key in state.views) {
+    for (NSString *key in (inspectFrames ? state.views : nil)) {
         UIView *view = state.views[key];
+        WTSetRemoved(view, removed[key] != nil);
         CGRect frame = frames[key].CGRectValue;
         if (!CGRectEqualToRect(frame, view.frame)) {
             view.frame = frame;
@@ -484,14 +649,221 @@ static void WTApplyPanelFrames(UIView *panel) {
         }
         if (!CGRectEqualToRect(frame, state.nativeFrames[key].CGRectValue)) applied[key] = frames[key];
     }
+    // The native layout has already restored the old frames. When the user
+    // clears a move (or switches panels), changed alone can be false while
+    // the native layout's hit cache still describes the previous geometry.
+    BOOL lostApplied = state.appliedFrames.count && ![state.appliedFrames isEqualToDictionary:applied ?: @{}];
     state.appliedFrames = applied;
-    if (changed) WTInvalidateNativeHitMap(panel);
+    // Cache physical size overrides and render cells once per panel geometry.
+    // No neighboring-key search is needed in the key press/background path.
+    NSMutableDictionary *scales = nil;
+    BOOL expanding = NO;
+    if (WTLayoutCapSizing) {
+        scales = [NSMutableDictionary new];
+        NSDictionary *local = WTLocalKeyMap(WTLayoutThemeSettings[WTKeyCapOverrides][state.identifier], state.views.allKeys);
+        for (NSString *key in state.views) {
+            NSNumber *scale = local[key] ?: WTLayoutThemeSettings[WTKeyCapGroupForKey(state.identifier, key)] ?: @100;
+            scales[key] = scale;
+            if (!removed[key] && scale.integerValue > 100) expanding = YES;
+        }
+    }
+    NSDictionary *previousScales = state.capScales, *previousCells = state.capCells;
+    state.capScales = scales ?: @{};
+    state.capScaleSettings = WTLayoutThemeSettings;
+    if (expanding) {
+        NSMutableDictionary *visible = [frames mutableCopy];
+        [visible removeObjectsForKeys:removed.allKeys];
+        if (![state.capCellFrames isEqual:visible] || !CGRectEqualToRect(state.capCellBounds, panel.bounds)) {
+            state.capCellFrames = [visible copy];
+            state.capCellBounds = panel.bounds;
+            state.capCells = WTKeyCapCells(visible, panel.bounds);
+        }
+    } else {
+        state.capCellFrames = nil;
+        state.capCells = nil;
+    }
+    if (![previousScales isEqual:state.capScales] || previousCells != state.capCells)
+        for (NSString *key in state.views) {
+            NSNumber *before = previousScales[key] ?: @100, *after = state.capScales[key] ?: @100;
+            if (![before isEqual:after] || ((previousCells[key] || state.capCells[key]) && ![previousCells[key] isEqual:state.capCells[key]]))
+                [state.views[key] setNeedsLayout];
+        }
+    NSDictionary *areas = [WTLayoutThemeSettings[WTEnabled] boolValue] ?
+        WTLayoutThemeSettings[WTKeyHitAreas][state.identifier] : nil;
+    NSMutableDictionary *touchFrames = nil;
+    if (areas.count) {
+        touchFrames = [NSMutableDictionary new];
+        NSDictionary *local = WTLocalKeyMap(areas, state.views.allKeys);
+        for (NSString *key in local) {
+            if (WTReplacementTexts[state.identifier][key] || WTKeyExtras[state.identifier][key][@"action"]) continue;
+            CGRect frame = frames[key].CGRectValue;
+            CGRect touch = WTKeyTouchFrame(frame, local[key]);
+            if (!CGRectEqualToRect(frame, touch)) touchFrames[key] = [NSValue valueWithCGRect:touch];
+        }
+    }
+    BOOL touchChanged = ![state.touchFrames isEqual:touchFrames ?: @{}];
+    state.touchFrames = touchFrames ?: @{};
+    NSDictionary *oldButtons = state.replacementButtons;
     WTApplyReplacementButtons(panel, state);
+    BOOL customInput = state.removed.count || state.appliedFrames.count || state.replacementButtons.count || state.touchFrames.count;
+    if (customInput) {
+        if (!WTCustomInputPanels) WTCustomInputPanels = [NSHashTable weakObjectsHashTable];
+        [WTCustomInputPanels addObject:panel];
+    } else [WTCustomInputPanels removeObject:panel];
+    BOOL buttonsChanged = (oldButtons.count || state.replacementButtons.count) &&
+        ![oldButtons isEqualToDictionary:state.replacementButtons];
+    if (changed || lostApplied || touchChanged || removalChanged || buttonsChanged) WTInvalidateNativeHitMap(panel);
+    // Never rebuild all legends/labels for an unadorned, unchanged panel.
+    // Keep the first/cleanup pass and all active decorations. WTKeyLayout
+    // independently follows current key titles and state where needed.
+    BOOL themed = [WTLayoutThemeSettings[WTEnabled] boolValue];
+    BOOL decorated = state.replacementButtons.count || (themed &&
+        ([WTLayoutThemeSettings[WTSkinLegends][state.identifier] count] ||
+         ([WTLayoutThemeSettings[WTKeyShadowMode] boolValue] ? [WTKeyExtras[state.identifier] count] :
+          [WTLayoutThemeSettings[WTGlobalKeyShadow] count])));
+    if (decorated || !state.plainPanelClean || removalChanged || buttonsChanged)
+        for (NSString *key in state.views) WTDecorateLayoutKey(state.views[key]);
+    state.plainPanelClean = !decorated;
+    NSDictionary *groups = WTLayoutThemeSettings[WTSkinLayers];
+    NSArray *layers = nil;
+    if (groups.count && [WTLayoutThemeSettings[WTEnabled] boolValue] && !WTEditing) {
+        BOOL dark = panel.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+        layers = groups[WTLayerSlot(state.identifier, dark)];
+    }
+    WTUpdateSkinLayers(panel.layer, layers, nil, -1);
+    state.previewEffectiveFrames = frames;
+    WTPublishPanelAppearance(panel, state, frames);
+}
+
+// The preview envelope is geometry, not a screenshot. Only inspect views
+// belonging to the keyboard extension; never capture candidate/clipboard text,
+// images, input state, host app, or iOS-owned windows outside the controller.
+static NSArray *WTChromeRect(UIView *view, UIView *outer) {
+    if (![view isKindOfClass:UIView.class] || (view != outer && ![view isDescendantOfView:outer]) ||
+        CGRectIsEmpty(view.bounds) || CGRectIsEmpty(outer.bounds)) return nil;
+    CGRect rect = CGRectIntersection(outer.bounds, [view convertRect:view.bounds toView:outer]);
+    if (CGRectIsEmpty(rect)) return nil;
+    CGRect q = WTLayoutNormalize(rect, outer.bounds);
+    CGFloat x=round(CGRectGetMinX(q)*10000)/10000, y=round(CGRectGetMinY(q)*10000)/10000;
+    CGFloat right=round(CGRectGetMaxX(q)*10000)/10000, bottom=round(CGRectGetMaxY(q)*10000)/10000;
+    return right>x && bottom>y ? WTKeyLayoutRectValues(CGRectMake(x,y,right-x,bottom-y)) : nil;
+}
+
+static BOOL WTChromeVisible(UIView *view, UIView *outer) {
+    if (![view isKindOfClass:UIView.class] || !view.window || CGRectIsEmpty(view.bounds) ||
+        (view!=outer && ![view isDescendantOfView:outer])) return NO;
+    for (UIView *v = view; v && v != outer; v = v.superview)
+        if (v.hidden || v.alpha < .05 || v.layer.opacity < .05) return NO;
+    return YES;
+}
+
+static void WTCollectChromeTools(UIView *view, UIView *outer, Class toolClass, NSMutableArray *items, NSUInteger depth) {
+    if (items.count >= 18 || depth > 6 || !WTChromeVisible(view, outer)) return;
+    if ([view isKindOfClass:toolClass]) {
+        SEL selector = NSSelectorFromString(@"func");
+        Method method = class_getInstanceMethod(object_getClass(view), selector);
+        if (method && !strcmp(method_getTypeEncoding(method), "Q16@0:8")) {
+            NSUInteger function = ((NSUInteger (*)(id,SEL))objc_msgSend)(view, selector);
+            NSString *slot=WTPreviewToolbarObservedSlot((UIButton *)view);
+            if (!slot.length || [slot hasPrefix:@"toolbar."])
+                slot = function == 23 ? @"clipboard" : (function == 1 || function == 41) ? @"voice" :
+                    function <= 150 ? [NSString stringWithFormat:@"toolbar.%lu",(unsigned long)function] : nil;
+            NSArray *box=WTChromeRect(view,outer);
+            if (slot && box) {
+                NSMutableDictionary *item=[@{@"slot":slot,@"frame":box} mutableCopy];
+                NSDictionary *appearance=WTPreviewToolbarObservedAppearance((UIButton *)view,slot,outer);
+                if (appearance) item[@"appearance"]=appearance;
+                [items addObject:[item copy]];
+            }
+        }
+        return;
+    }
+    for (UIView *child in view.subviews) WTCollectChromeTools(child,outer,toolClass,items,depth+1);
+}
+
+static NSDictionary *WTObservedPreviewChrome(UIView *panel, WTNativePanelKeys *state) {
+    if (WTEditing || !WTEditorRoot.window || !WTPanelVisible(panel)) return nil;
+    UIView *outer = WTLayoutController.viewIfLoaded;
+    if (!outer.window || (outer != WTEditorRoot && ![WTEditorRoot isDescendantOfView:outer])) outer = WTEditorRoot;
+    Class mainClass = NSClassFromString(@"WBMainInputView");
+    UIView *main = panel;
+    while (main && ![main isKindOfClass:mainClass] && main != outer) main = main.superview;
+    if (![main isKindOfClass:mainClass]) return nil;
+    CGFloat w = outer.bounds.size.width, h = outer.bounds.size.height;
+    if (w < 200 || w > 1500 || h < 120 || h > 1200 || h/w > 1.6) return nil;
+    NSArray *keys = WTChromeRect(panel,outer), *mainRect = WTChromeRect(main,outer);
+    CGRect keyRect = WTKeyLayoutRect(keys);
+    if (CGRectIsNull(keyRect) || keyRect.size.width < .55 || keyRect.size.height < .18 || !mainRect) return nil;
+    NSMutableDictionary *chrome = [@{@"version":@1, @"size":@[@(round(w*100)/100),@(round(h*100)/100)],
+        @"keys":keys, @"main":mainRect} mutableCopy];
+    CGFloat safeBottom=outer.safeAreaInsets.bottom;
+    if (isfinite(safeBottom) && safeBottom>=0 && safeBottom<=h)
+        chrome[@"safeBottom"]=@(round(safeBottom*100)/100);
+    CGFloat radius = outer.layer.cornerRadius ?: main.layer.cornerRadius;
+    if (radius > 0 && radius <= 80) chrome[@"corner"] = @(round(radius*100)/100);
+    UIView *bar = WTObject(main, NSSelectorFromString(@"topBar"));
+    UIView *candidate = WTObject(bar, NSSelectorFromString(@"currentCandidateView"));
+    CGRect top = WTKeyLayoutRect(WTChromeRect(bar,outer));
+    if (!CGRectIsNull(top) && CGRectGetMinY(top) < CGRectGetMinY(keyRect)) {
+        top.size.height = MIN(top.size.height,CGRectGetMinY(keyRect)-CGRectGetMinY(top));
+        if (top.size.height > .02) chrome[@"header"] = WTKeyLayoutRectValues(top);
+        CGRect row = WTKeyLayoutRect(WTChromeRect(candidate,outer));
+        if (!CGRectIsNull(row)) row = CGRectIntersection(top,row);
+        if (!CGRectIsNull(row) && row.size.height*h >= 24 && row.size.width >= top.size.width*.8)
+            chrome[@"candidate"] = WTKeyLayoutRectValues(row);
+    }
+    NSMutableArray *tools = [NSMutableArray new];
+    UIView *brand = WTObject(main, NSSelectorFromString(@"logoButton"));
+    if (WTChromeVisible(brand,outer)) {
+        NSArray *box = WTChromeRect(brand,outer);
+        CGRect r = WTKeyLayoutRect(box);
+        if (!CGRectIsNull(r) && CGRectGetMidY(r)<CGRectGetMinY(keyRect)) {
+            NSMutableDictionary *item=[@{@"slot":@"brand",@"frame":box} mutableCopy];
+            NSDictionary *appearance=WTPreviewToolbarObservedAppearance((UIButton *)brand,@"brand",outer);
+            if (appearance) item[@"appearance"]=appearance;
+            [tools addObject:[item copy]];
+        }
+    }
+    Class toolbarClass = NSClassFromString(@"WBFunctionToolBar"), toolClass = NSClassFromString(@"WBToolBarButton");
+    UIView *toolbar = WTObject(bar, NSSelectorFromString(@"toolBar"));
+    BOOL toolsVisible=NO;
+    if (toolbarClass && toolClass) {
+        if ([toolbar isKindOfClass:toolbarClass]) {
+            toolsVisible=WTChromeVisible(toolbar,outer);
+            WTCollectChromeTools(toolbar,outer,toolClass,tools,0);
+        } else if ([bar isKindOfClass:UIView.class]) for (UIView *child in bar.subviews)
+            if ([child isKindOfClass:toolbarClass]) {
+                toolsVisible|=WTChromeVisible(child,outer);
+                WTCollectChromeTools(child,outer,toolClass,tools,0);
+            }
+    }
+    // Save only tools genuinely visible in the idle/native toolbar. Do not
+    // replace an earlier tool measurement with an active candidate strip.
+    // This tiny snapshot stays with the current panel (no view references).
+    BOOL candidateOwned = WTChromeVisible(candidate,outer) ||
+        ([WTLayoutThemeSettings[WTEnabled] boolValue] &&
+         [WTLayoutThemeSettings[WTSkinRegions][@"toolbar"][@"idle"] boolValue] &&
+         WTIdleChineseBoard(state.identifier.integerValue) && !toolsVisible);
+    if (toolsVisible || (!candidateOwned && WTChromeVisible(bar,outer))) {
+        [tools sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            return [a[@"frame"][0] compare:b[@"frame"][0]];
+        }];
+        chrome[@"tools"] = [tools copy];
+    } else if (candidateOwned && state.previewChrome[@"tools"] && [state.previewChrome[@"size"] isEqual:chrome[@"size"]]) {
+        chrome[@"tools"] = state.previewChrome[@"tools"];
+    }
+    return [chrome copy];
+}
+
+static void WTPublishPanelAppearance(UIView *panel, WTNativePanelKeys *state,
+                                    NSDictionary<NSString *, NSValue *> *frames) {
     CGRect bounds = panel.bounds;
     if (!WTPanelVisible(panel) || CGRectIsEmpty(bounds)) return;
+    WTLatestPreviewPanel=panel;
     NSDictionary<NSString *, NSArray *> *geometryByKey = WTPanelPreviewGeometry(state, frames, bounds);
     NSMutableDictionary *catalog = [NSMutableDictionary new];
     NSMutableDictionary *previewFrames = [NSMutableDictionary new];
+    NSMutableDictionary *hintVisibility = [NSMutableDictionary new];
     for (NSString *key in state.views) {
         NSArray *geometry = geometryByKey[key];
         if (!geometry) continue;
@@ -505,9 +877,19 @@ static void WTApplyPanelFrames(UIView *panel) {
         if (!caption.length || caption.length > 64) continue;
         catalog[key] = caption;
         previewFrames[key] = geometry;
+        if (!state.removed[key]) {
+            NSInteger hint = WTObservedNativeHint(state.views[key]);
+            if (hint != WTPreviewHintUnknown) hintVisibility[key] = @(hint);
+        }
     }
     CGFloat aspect = CGRectGetWidth(bounds) / CGRectGetHeight(bounds);
-    WTKeyPublishAppearanceCatalog(state.identifier, catalog, state.colorSources, previewFrames, round(aspect * 1000) / 1000);
+    NSDictionary *native = frames == state.nativeFrames ? previewFrames :
+        WTPanelPreviewGeometry(nil, state.nativeFrames, bounds);
+    state.previewHintVisibility = hintVisibility;
+    NSDictionary *chrome=WTObservedPreviewChrome(panel,state);
+    if (chrome) state.previewChrome=chrome;
+    WTKeyPublishAppearanceCatalog(state.identifier, catalog, state.colorSources, previewFrames,
+                                  round(aspect * 1000) / 1000, native, bounds.size, hintVisibility, state.previewChrome);
 }
 
 static void WTRefreshKeyAppearance(UIView *key) {
@@ -531,10 +913,10 @@ static BOOL WTPersistLayout(UIView *panel, NSMutableDictionary *settings) {
     WTReplacementTexts = settings[WTKeyReplacementText];
     WTKeyExtras = settings[WTKeyAppearance];
     WTSwaps = settings[WTKeySwaps];
-    WTLayoutThemeSettings = settings;
+    WTUseLayoutSettings(settings);
     WTNativePanelKeys *state = objc_getAssociatedObject(panel, &WTPanelStateKey);
     [UIView performWithoutAnimation:^{
-        WTApplyPanelFrames(panel);
+        WTApplyPanelFrames(panel, NO);
         for (UIView *view in state.views.allValues) {
             WTRefreshKeyAppearance(view);
             [view layoutIfNeeded];
@@ -553,6 +935,20 @@ static NSMutableDictionary *WTReadLayoutForEdit(void) {
     return nil;
 }
 
+// Keep off-panel entries. A local edit or reset must also replace the portable
+// resource alias of that key, otherwise an older rectangle can reappear.
+static NSMutableDictionary *WTEditableLayoutMap(NSDictionary *stored, WTNativePanelKeys *state) {
+    NSArray *keys = state.views.allKeys;
+    NSDictionary *resolved = WTLocalKeyMap(stored, keys);
+    NSMutableDictionary *result = [stored mutableCopy] ?: [NSMutableDictionary new];
+    for (NSString *name in stored) {
+        NSString *live = WTLiveKey(name, keys);
+        if (live && resolved[live] && ![live isEqual:name]) [result removeObjectForKey:name];
+    }
+    [result addEntriesFromDictionary:resolved];
+    return result;
+}
+
 static BOOL WTSaveSwap(UIView *panel, NSString *first, NSString *second, BOOL linked, BOOL keepColors) {
     WTNativePanelKeys *state = objc_getAssociatedObject(panel, &WTPanelStateKey);
     if (!state.views[first] || !state.views[second]) return NO;
@@ -561,7 +957,7 @@ static BOOL WTSaveSwap(UIView *panel, NSString *first, NSString *second, BOOL li
     NSMutableArray *swaps = [settings[WTKeySwaps] mutableCopy];
     NSDictionary *swap = @{@"panel":state.identifier, @"keys":@[first, second], @"linked":@(linked), @"keepColors":@(keepColors)};
     NSMutableDictionary *layouts = [settings[WTKeyLayouts] mutableCopy];
-    NSMutableDictionary *layout = [layouts[state.identifier] mutableCopy] ?: [NSMutableDictionary new];
+    NSMutableDictionary *layout = WTEditableLayoutMap(layouts[state.identifier], state);
     BOOL oldPair = !swaps.count && layout[first] && layout[second] &&
         [layout[first] isEqual:WTKeyLayoutRectValues(WTLayoutNormalize(state.nativeFrames[second].CGRectValue, panel.bounds))] &&
         [layout[second] isEqual:WTKeyLayoutRectValues(WTLayoutNormalize(state.nativeFrames[first].CGRectValue, panel.bounds))];
@@ -605,6 +1001,20 @@ static BOOL WTSavePanelChanges(UIView *panel, NSDictionary *layout, BOOL resetTe
     if (!state || !WTResolveFrames(panel, state, layout, @{}, swaps, nil, NO)) {
         WTInspector.status.text = @"按键重叠、越界或尺寸太小";
         return NO;
+    }
+    if (resetText) {
+        NSMutableDictionary *hits = [settings[WTKeyHitAreas] mutableCopy];
+        NSMutableDictionary *panelHits = [hits[state.identifier] mutableCopy];
+        for (NSString *name in panelHits.allKeys) {
+            if (!resetKey || [WTLiveKey(name, keys) isEqual:resetKey]) [panelHits removeObjectForKey:name];
+        }
+        hits[state.identifier] = panelHits.count ? panelHits : nil;
+        settings[WTKeyHitAreas] = hits;
+        if (!resetKey) {
+            NSMutableDictionary *removals = [settings[WTKeyRemovals] mutableCopy];
+            [removals removeObjectForKey:state.identifier];
+            settings[WTKeyRemovals] = [removals copy];
+        }
     }
     NSMutableDictionary *layouts = [settings[WTKeyLayouts] mutableCopy];
     NSMutableDictionary *linked = [settings[WTLinkedKeyLayouts] mutableCopy];
@@ -677,7 +1087,7 @@ static BOOL WTSaveKeyFrame(UIView *panel, NSString *key, CGRect frame) {
     WTNativePanelKeys *state = objc_getAssociatedObject(panel, &WTPanelStateKey);
     if (!state.views[key] || CGRectIsEmpty(panel.bounds)) return NO;
     key = state.frameSources[key] ?: key;
-    NSMutableDictionary *layout = [WTLayouts[state.identifier] mutableCopy] ?: [NSMutableDictionary new];
+    NSMutableDictionary *layout = WTEditableLayoutMap(WTLayouts[state.identifier], state);
     layout[key] = WTKeyLayoutRectValues(WTLayoutNormalize(frame, panel.bounds));
     if (CGRectIsNull(WTKeyLayoutRect(layout[key]))) {
         WTInspector.status.text = @"尺寸或位置超出键区";
@@ -878,7 +1288,7 @@ static UIButton *WTInspectorButton(NSString *title, id owner, SEL action) {
 - (void)resetKey {
     WTNativePanelKeys *state = objc_getAssociatedObject(self.panel, &WTPanelStateKey);
     if (!state || !self.selectedKey) return;
-    NSMutableDictionary *layout = [WTLayouts[state.identifier] mutableCopy] ?: [NSMutableDictionary new];
+    NSMutableDictionary *layout = WTEditableLayoutMap(WTLayouts[state.identifier], state);
     [layout removeObjectForKey:self.selectedKey];
     CGRect restored = state.nativeFrames[self.selectedKey].CGRectValue;
     for (NSString *other in layout.allKeys) {
@@ -1050,8 +1460,18 @@ static void WTLayoutPanel(UIView *panel, SEL selector) {
     id layout = WTObject(panel, NSSelectorFromString(@"layout"));
     NSInteger kind = WTIntegerProperty(layout, NSSelectorFromString(@"panelType"));
     NSDictionary *keys = WTEditableKeys(panel);
+    for (NSString *old in previous.removed) {
+        UIView *view = previous.views[old];
+        if (!WTNativeKeyAtPoint || kind == NSNotFound || keys[old] != view || CGRectIsEmpty(panel.bounds))
+            WTSetRemoved(view, NO);
+    }
     if (!WTNativeKeyAtPoint || kind == NSNotFound || !keys.count || CGRectIsEmpty(panel.bounds)) {
+        [WTCustomInputPanels removeObject:panel];
         [previous.replacementButtons.allValues makeObjectsPerformSelector:@selector(removeFromSuperview)];
+        for (UIView *oldKey in previous.views.allValues) WTDecorateKeyForeground(oldKey, NO, nil);
+        WTUpdateSkinLayers(panel.layer, nil, nil, -1);
+        if (previous.appliedFrames.count || previous.touchFrames.count || previous.removed.count || previous.replacementButtons.count)
+            WTInvalidateNativeHitMap(panel);
         objc_setAssociatedObject(panel, &WTPanelStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         overlay.hidden = YES;
         return;
@@ -1059,6 +1479,15 @@ static void WTLayoutPanel(UIView *panel, SEL selector) {
     WTNativePanelKeys *state = [WTNativePanelKeys new];
     state.identifier = [NSString stringWithFormat:@"%ld", (long)kind];
     state.views = keys;
+    if ([previous.identifier isEqual:state.identifier]) {
+        state.previewChrome = previous.previewChrome;
+        state.plainPanelClean = previous.plainPanelClean && [previous.views isEqualToDictionary:keys];
+        state.capScaleSettings = previous.capScaleSettings;
+        state.capScales = previous.capScales;
+        state.capCells = previous.capCells;
+        state.capCellFrames = previous.capCellFrames;
+        state.capCellBounds = previous.capCellBounds;
+    }
     if (previous.previewSourceFrames) {
         state.previewBounds = previous.previewBounds;
         state.previewSourceFrames = previous.previewSourceFrames;
@@ -1081,12 +1510,15 @@ static void WTLayoutPanel(UIView *panel, SEL selector) {
         }
         if (catalog.count) WTKeyLayoutPublishCatalog(catalog);
     }
+    state.appliedFrames = previous.appliedFrames;
+    state.removed = previous.removed;
+    state.touchFrames = previous.touchFrames ?: @{};
     state.replacementButtons = previous.replacementButtons;
     NSMutableDictionary *frames = [NSMutableDictionary new];
     for (NSString *key in keys) frames[key] = [NSValue valueWithCGRect:[keys[key] frame]];
     state.nativeFrames = frames;
     objc_setAssociatedObject(panel, &WTPanelStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    WTApplyPanelFrames(panel);
+    WTApplyPanelFrames(panel, YES);
     if ([WTLayoutThemeSettings[WTEnabled] boolValue]) {
         for (NSString *key in keys) {
             NSString *source = state.colorSources[key] ?: key;
@@ -1108,15 +1540,47 @@ static void WTLayoutPanel(UIView *panel, SEL selector) {
     [overlay refresh];
 }
 
+// Resolve physical input regions before choosing the closest key. Appearance
+// scaling does not modify these rectangles; a deliberately trimmed hit area
+// must not win just because its full native key frame contains the point.
+static NSString *WTNearestInputKey(WTNativePanelKeys *state, CGPoint point) {
+    NSString *nearest = nil;
+    CGFloat best = CGFLOAT_MAX;
+    for (NSString *key in state.views) {
+        UIView *view = state.views[key];
+        if (state.removed[key] || view.hidden || view.alpha < .05) continue;
+        NSValue *area = state.touchFrames[key];
+        CGRect hit = area ? area.CGRectValue : view.frame;
+        if (!CGRectContainsPoint(hit, point)) continue;
+        CGFloat dx = CGRectGetMidX(view.frame) - point.x, dy = CGRectGetMidY(view.frame) - point.y;
+        CGFloat distance = dx*dx + dy*dy;
+        if (distance < best || (distance == best && [key compare:nearest] == NSOrderedAscending)) {
+            nearest = key;
+            best = distance;
+        }
+    }
+    return nearest;
+}
+
 static UIView *WTPanelHit(UIView *panel, SEL selector, CGPoint point, UIEvent *event) {
+    if (!WTEditing && !WTCustomInputPanels.count)
+        return WTNativePanelHit(panel, selector, point, event);
     WTKeySelectionView *overlay = objc_getAssociatedObject(panel, &WTSelectionViewKey);
     if (overlay && !overlay.hidden && WTEditing && !WTInspector.trying) {
         UIView *view = [overlay hitTest:[overlay convertPoint:point fromView:panel] withEvent:event];
         if (view) return view;
     }
     WTNativePanelKeys *state = objc_getAssociatedObject(panel, &WTPanelStateKey);
+    // The ordinary UIKit route is enough unless this panel has replacement
+    // controls or deliberately blank key positions.
+    if (!state.removed.count && !state.replacementButtons.count)
+        return WTNativePanelHit(panel, selector, point, event);
     if (panel.userInteractionEnabled && !panel.hidden && panel.alpha >= .05 && [panel pointInside:point withEvent:event]) {
-        NSString *nearest = WTNearestKey(state.views, point, YES);
+        NSString *nearest = WTNearestInputKey(state, point);
+        if (!nearest) for (NSString *key in state.removed) {
+            UIView *removed = state.views[key];
+            if (removed && CGRectContainsPoint(removed.frame, point)) return nil;
+        }
         UIView *button = nearest ? state.replacementButtons[nearest] : nil;
         if ([button isKindOfClass:UIButton.class]) {
             UIView *hit = [button hitTest:[button convertPoint:point fromView:panel] withEvent:event];
@@ -1126,20 +1590,81 @@ static UIView *WTPanelHit(UIView *panel, SEL selector, CGPoint point, UIEvent *e
     return WTNativePanelHit(panel, selector, point, event);
 }
 
-static UIView *WTLayoutHit(id layout, SEL selector, CGPoint point, UIEvent *event) {
+static UIView *WTResolveLayoutHit(id layout, SEL selector, CGPoint point, UIEvent *event, UIView **original) {
+    // Preserve native touch/cancellation/slide arbitration, including for
+    // panels with custom rules. Never bypass the original resolver completely.
+    UIView *native = WTNativeKeyAtPoint(layout, selector, point, event);
+    if (original) *original = native;
+    if (!NSThread.isMainThread || !WTCustomInputPanels.count) return native;
     UIView *panel = WTObject(layout, NSSelectorFromString(@"layoutDelegate"));
     WTNativePanelKeys *state = objc_getAssociatedObject(panel, &WTPanelStateKey);
-    if (!state.appliedFrames.count && !state.replacementButtons.count) return WTNativeKeyAtPoint(layout, selector, point, event);
-    NSString *nearest = WTNearestKey(state.views, point, YES);
-    if (nearest) {
-        UIView *replacement = state.replacementButtons[nearest];
-        if (replacement) return [replacement isKindOfClass:WTKeyViewClass] ? replacement : nil;
-        if (state.appliedFrames[nearest]) return state.views[nearest];
-    }
-    UIView *native = WTNativeKeyAtPoint(layout, selector, point, event);
+    if (!state.removed.count && !state.appliedFrames.count && !state.replacementButtons.count && !state.touchFrames.count)
+        return native;
     NSString *key = WTLayoutKeyID(native);
-    if (key && state.replacementButtons[key]) return nil;
-    return key && state.appliedFrames[key] && !CGRectContainsPoint(native.frame, point) ? nil : native;
+    if (native && (!key || state.views[key] != native)) {
+        // Another native key view or accessory not represented by the
+        // catalog may implement special interaction. Do not reinterpret it.
+        return native;
+    }
+    WTTouchRoute route;
+    WTNativeHit nativeHit = WTNativeHitNone;
+    if (native) {
+        NSValue *area = state.touchFrames[key];
+        CGRect physical = native.frame;
+        if (state.removed[key] || state.replacementButtons[key] || native.hidden || native.alpha < .05 ||
+            (area && !CGRectContainsPoint(area.CGRectValue, point))) nativeHit = WTNativeHitBlocked;
+        else if (CGRectContainsPoint(area ? area.CGRectValue : physical, point)) nativeHit = WTNativeHitPhysical;
+        else if (state.appliedFrames[key]) {
+            CGFloat dx = MAX(0, MAX(CGRectGetMinX(physical)-point.x, point.x-CGRectGetMaxX(physical)));
+            CGFloat dy = MAX(0, MAX(CGRectGetMinY(physical)-point.y, point.y-CGRectGetMaxY(physical)));
+            nativeHit = WTAllowMovedNativeEdge(dx,dy,area != nil) ? WTNativeHitMovedEdge : WTNativeHitBlocked;
+        } else nativeHit = WTNativeHitFuzzy;
+    }
+    if (nativeHit == WTNativeHitPhysical) return native;
+    NSString *nearest = WTNearestInputKey(state, point);
+    BOOL explicitlyBlank = NO;
+    if (!nearest) for (NSString *removed in state.removed) {
+        UIView *view = state.views[removed];
+        if (view && CGRectContainsPoint(view.frame, point)) { explicitlyBlank = YES; break; }
+    }
+    UIView *replacement = nearest ? state.replacementButtons[nearest] : nil;
+    BOOL claimCustomized = nearest && (replacement || state.touchFrames[nearest] || state.appliedFrames[nearest]);
+    route = WTTouchRouteForHit(nativeHit, nearest != nil, claimCustomized, explicitlyBlank);
+    if (route == WTKeepNativeHit) return native;
+    if (route == WTBlankHit) return nil;
+    if (replacement) return [replacement isKindOfClass:WTKeyViewClass] ? replacement : nil;
+    return state.views[nearest];
+}
+
+static UIView *WTLayoutHit(id layout, SEL selector, CGPoint point, UIEvent *event) {
+    BOOL trace = WTDetailedDiagnosticsEnabled() && NSThread.isMainThread && event.type == UIEventTypeTouches && event != nil;
+    CFTimeInterval started = trace ? CACurrentMediaTime() : 0;
+    __autoreleasing UIView *native = nil;
+    UIView *view = WTResolveLayoutHit(layout, selector, point, event, trace ? &native : NULL);
+    if (!WTEditing && WTUsesClickGroups() && event && event.type == UIEventTypeTouches &&
+        [view isKindOfClass:WTKeyViewClass]) WTNoteClickKey(view, WTLayoutKeyID(view), YES);
+    if (trace) {
+        // Diagnostic mode only. These are hit-resolution calls, not committed
+        // keystrokes. Never record key names, positions, input or documents.
+        static NSUInteger calls, stockMiss, resultMiss, replaced, blocked;
+        static CFTimeInterval first, worst;
+        CFTimeInterval now = CACurrentMediaTime();
+        if (!calls) first = started;
+        if (now-first > 15 && calls < 200) {
+            calls = stockMiss = resultMiss = replaced = blocked = 0; first = started; worst = 0;
+        }
+        ++calls;
+        stockMiss += native == nil; resultMiss += view == nil;
+        replaced += native != view; blocked += native != nil && view == nil;
+        worst = MAX(worst, now-started);
+        if (calls >= 200 || (now-first >= 5 && calls >= 40)) {
+            WTTrace(@"触点解析（非按键提交数） 回调=%lu 原生空=%lu 最终空=%lu 改判=%lu 拦截=%lu 最慢=%.2fms",
+                (unsigned long)calls, (unsigned long)stockMiss, (unsigned long)resultMiss,
+                (unsigned long)replaced, (unsigned long)blocked, worst*1000);
+            calls = stockMiss = resultMiss = replaced = blocked = 0; worst = 0;
+        }
+    }
+    return view;
 }
 
 static void WTRootLayout(UIView *root, SEL selector) {
@@ -1165,12 +1690,13 @@ static BOOL WTSetInspector(UIView *root, UIView *inspector) {
     return YES;
 }
 
-static void WTRefreshPanels(UIView *view) {
+void WTRefreshPanels(UIView *view) {
     if ([view isKindOfClass:WTPanelClass]) [view setNeedsLayout];
     for (UIView *child in view.subviews) WTRefreshPanels(child);
 }
 
 void WTCloseKeyLayoutEditor(void) {
+    BOOL wasEditing = WTEditing || WTInspector != nil;
     WTEditing = NO;
     UIView *root = WTEditorRoot;
     WTKeySelectionView *overlay = objc_getAssociatedObject(WTInspector.panel, &WTSelectionViewKey);
@@ -1179,7 +1705,7 @@ void WTCloseKeyLayoutEditor(void) {
     if (WTInspector && WTObject(root, NSSelectorFromString(@"debugAccessoryView")) == WTInspector)
         WTSetInspector(root, nil);
     WTInspector = nil;
-    WTRefreshPanels(root);
+    if (wasEditing) WTRefreshPanels(root);
     WTEditorRoot = nil;
 }
 
@@ -1188,15 +1714,13 @@ void WTUpdateKeyLayoutEditor(UIViewController *controller, UIView *input, NSDict
     Class rootClass = NSClassFromString(@"WBRootInputView");
     while (root && ![root isKindOfClass:rootClass]) root = root.superview;
     if (root != WTEditorRoot) WTCloseKeyLayoutEditor();
-    BOOL changed = ![WTLayouts isEqual:settings[WTKeyLayouts]] || ![WTReplacementTexts isEqual:settings[WTKeyReplacementText]] ||
-                   ![WTLinkedFrames isEqual:settings[WTLinkedKeyLayouts]] || ![WTKeyExtras isEqual:settings[WTKeyAppearance]] ||
-                   ![WTSwaps isEqual:settings[WTKeySwaps]];
+    BOOL changed = WTLayoutInputsChanged(WTLayoutThemeSettings, settings);
     WTLayouts = settings[WTKeyLayouts];
     WTReplacementTexts = settings[WTKeyReplacementText];
     WTLinkedFrames = settings[WTLinkedKeyLayouts];
     WTKeyExtras = settings[WTKeyAppearance];
     WTSwaps = settings[WTKeySwaps];
-    WTLayoutThemeSettings = settings;
+    WTUseLayoutSettings(settings);
     WTLayoutController = [controller isKindOfClass:UIInputViewController.class] ? (UIInputViewController *)controller : nil;
     WTEditorRoot = root;
     if (!editing && WTInspector) {
@@ -1213,6 +1737,22 @@ void WTUpdateKeyLayoutEditor(UIViewController *controller, UIView *input, NSDict
         }
     }
     if (changed) WTRefreshPanels(root);
+    // Main input layout finalizes toolbar/Logo overlays after child panel layout.
+    // One coalesced sample, and no publication unless visible appearance changed.
+    if (!WTEditing && WTLatestPreviewPanel && !WTChromeResampleQueued) {
+        WTChromeResampleQueued=YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            WTChromeResampleQueued=NO;
+            UIView *panel=WTLatestPreviewPanel;
+            WTNativePanelKeys *state=objc_getAssociatedObject(panel,&WTPanelStateKey);
+            if (!state.previewEffectiveFrames.count || !WTPanelVisible(panel)) return;
+            NSDictionary *chrome=WTObservedPreviewChrome(panel,state);
+            if (chrome && ![state.previewChrome isEqual:chrome]) {
+                state.previewChrome=chrome;
+                WTPublishPanelAppearance(panel,state,state.previewEffectiveFrames);
+            }
+        });
+    }
 }
 
 static IMP WTInstallPointMethod(Class type, SEL selector, IMP replacement) {
@@ -1223,6 +1763,14 @@ static IMP WTInstallPointMethod(Class type, SEL selector, IMP replacement) {
 
 void WTInstallKeyLayoutEditor(void) {
     WTKeyViewClass = NSClassFromString(@"WBKeyView");
+    Ivar sub = WTKeyViewClass ? class_getInstanceVariable(WTKeyViewClass, "_subLabel") : NULL;
+    if (sub && strcmp(ivar_getTypeEncoding(sub), "@\"WBLabel\"") == 0) WTNativeSubLabelIvar = sub;
+    Class manager = NSClassFromString(@"WBRootViewManager");
+    SEL hintGate = NSSelectorFromString(@"shouldShowUpTitleForKeyView:");
+    Method gate = manager ? class_getInstanceMethod(manager, hintGate) : NULL;
+    if (WTNativeSubLabelIvar && gate && strcmp(method_getTypeEncoding(gate), "B24@0:8@16") == 0)
+        WTOriginalShouldShowUpTitle = (BOOL (*)(id, SEL, UIView *))WTReplaceMethod(manager, hintGate,
+            (IMP)WTObserveShouldShowUpTitle, 'B', 3);
     WTPanelClass = NSClassFromString(@"WBCommonPanelView");
     Class layout = NSClassFromString(@"WBPanelLayout");
     WTNativeRootLayout = (void (*)(UIView *, SEL))WTReplaceMethod(NSClassFromString(@"WBRootInputView"),
@@ -1235,4 +1783,5 @@ void WTInstallKeyLayoutEditor(void) {
         NSSelectorFromString(@"viewForPoint:event:"), (IMP)WTLayoutHit);
     WTLog(@"布局回调 根视图=%d 面板=%d 选键=%d 触控=%d", WTNativeRootLayout != NULL,
           WTNativePanelLayout != NULL, WTNativePanelHit != NULL, WTNativeKeyAtPoint != NULL);
+    WTLog(@"预览上标观测 实际子标签=%d 原生显示开关=%d", WTNativeSubLabelIvar != NULL, WTOriginalShouldShowUpTitle != NULL);
 }

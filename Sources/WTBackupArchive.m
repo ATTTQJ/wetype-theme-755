@@ -13,7 +13,7 @@ static void WTBackupError(NSError **error, NSString *message) {
 }
 
 static NSArray<NSString *> *WTBackupCategoryKeys(BOOL sound) {
-    return sound ? @[WTAudioAsset, WTAudioLibrary] : @[WTFont, WTFontAsset, WTFontLibrary];
+    return sound ? @[WTAudioAsset, WTAudioLibrary, WTAudioGroups] : @[WTFont, WTFontAsset, WTFontLibrary];
 }
 
 static NSURL *WTBackupScratchDirectory(NSError **error) {
@@ -29,15 +29,23 @@ static BOOL WTBackupCollect(NSMutableDictionary *assets, id asset, WTAssetKind k
     if (![asset count]) return kind != WTAssetIcon;
     if (kind == WTAssetIcon && [asset[@"hidden"] isEqual:@YES]) return YES;
     NSString *name = WTAssetFileName(asset);
-    NSArray *extension = kind == WTAssetIcon ? @[@"png"] :
+    NSArray *extension = (kind == WTAssetIcon || kind == WTAssetKeycap || kind == WTAssetBackground) ? @[@"png"] :
                          kind == WTAssetFont ? @[@"ttf", @"otf"] : @[@"aif", @"wav", @"caf"];
     if (!name || ![extension containsObject:name.pathExtension]) return NO;
+    if (assets[name] && [assets[name][0] integerValue] != kind) return NO;
     assets[name] = @[@(kind), asset];
     return YES;
 }
 
-static NSDictionary *WTBackupAssets(NSDictionary *settings, BOOL fonts, BOOL sounds) {
+NSDictionary *WTBackupAssets(NSDictionary *settings, BOOL fonts, BOOL sounds) {
     NSMutableDictionary *assets = [NSMutableDictionary new];
+    for (NSString *slot in settings[WTSkinSurfaces]) {
+        NSDictionary *surface = settings[WTSkinSurfaces][slot];
+        WTAssetKind kind = [slot hasSuffix:@".background"] ? WTAssetBackground : WTAssetKeycap;
+        if (surface[@"file"] && !WTBackupCollect(assets, surface, kind)) return nil;
+    }
+    for (NSString *name in WTLayerImageNames(settings))
+        if (!WTBackupCollect(assets, @{@"file":name}, WTAssetKeycap)) return nil;
     for (id icon in [settings[WTIconAssets] allValues])
         if (!WTBackupCollect(assets, icon, WTAssetIcon)) return nil;
     for (NSNumber *category in @[@(WTAssetFont), @(WTAssetAudio)]) {
@@ -49,6 +57,10 @@ static NSDictionary *WTBackupAssets(NSDictionary *settings, BOOL fonts, BOOL sou
         for (id entry in settings[library])
             if (![entry isKindOfClass:NSDictionary.class] || ![entry count] ||
                 !WTBackupCollect(assets, entry, category.integerValue)) return nil;
+    }
+    if (sounds) {
+        for (id asset in [settings[WTAudioGroups] allValues])
+            if (!WTBackupCollect(assets, asset, WTAssetAudio)) return nil;
     }
     if (fonts) {
         for (NSString *styleKey in @[WTLogoKey, WTSpaceKey]) {
@@ -78,14 +90,58 @@ static NSData *WTReadBackupFile(NSURL *url, NSUInteger maximum, NSError **error)
     return nil;
 }
 
+// A missing image removes just its own layers. Text and stacking order survive.
+static void WTRewriteLayerImages(NSMutableDictionary *settings, NSSet *missing, NSDictionary *replacement) {
+    NSMutableDictionary *groups = [NSMutableDictionary new];
+    for (NSString *slot in settings[WTSkinLayers]) {
+        NSMutableArray *items = [NSMutableArray new];
+        for (NSDictionary *layer in settings[WTSkinLayers][slot]) {
+            NSString *file = layer[@"file"];
+            if (file && [missing containsObject:file]) continue;
+            if (file && replacement) {
+                NSMutableDictionary *remapped = [layer mutableCopy];
+                remapped[@"file"] = replacement[file][@"file"];
+                [items addObject:[remapped copy]];
+            } else [items addObject:layer];
+        }
+        if (items.count) groups[slot] = [items copy];
+    }
+    settings[WTSkinLayers] = [groups copy];
+}
+
+void WTRemapSkinImages(NSMutableDictionary *settings, NSDictionary *replacement) {
+    NSMutableDictionary *surfaces = [settings[WTSkinSurfaces] mutableCopy];
+    for (NSString *slot in surfaces.allKeys) {
+        NSMutableDictionary *surface = [surfaces[slot] mutableCopy];
+        if (!surface[@"file"]) continue;
+        surface[@"file"] = replacement[surface[@"file"]][@"file"];
+        surfaces[slot] = [surface copy];
+    }
+    settings[WTSkinSurfaces] = [surfaces copy];
+    WTRewriteLayerImages(settings, nil, replacement);
+}
+
 static void WTPruneMissingBackupAssets(NSMutableDictionary *settings, NSSet<NSString *> *missing) {
     if (!missing.count) return;
+    WTRewriteLayerImages(settings, missing, nil);
+    NSMutableDictionary *surfaces = [settings[WTSkinSurfaces] mutableCopy];
+    for (NSString *slot in surfaces.allKeys) {
+        NSString *file = surfaces[slot][@"file"];
+        if (file && [missing containsObject:file]) [surfaces removeObjectForKey:slot];
+    }
+    settings[WTSkinSurfaces] = surfaces;
     NSMutableDictionary *icons = [settings[WTIconAssets] mutableCopy];
     for (NSString *slot in icons.allKeys) {
         NSString *name = icons[slot][@"file"];
         if (name && [missing containsObject:name]) [icons removeObjectForKey:slot];
     }
     settings[WTIconAssets] = icons;
+    if (settings[WTAudioGroups]) {
+        NSMutableDictionary *groups = [settings[WTAudioGroups] mutableCopy];
+        for (NSString *group in groups.allKeys)
+            if ([missing containsObject:groups[group][@"file"]]) [groups removeObjectForKey:group];
+        settings[WTAudioGroups] = [groups copy];
+    }
     for (NSArray<NSString *> *keys in @[@[WTFontAsset, WTFontLibrary], @[WTAudioAsset, WTAudioLibrary]]) {
         NSString *active = keys[0], *library = keys[1];
         NSString *name = settings[active][@"file"];
@@ -139,7 +195,7 @@ NSURL *WTExportBackup(NSDictionary *source, BOOL fonts, BOOL sounds, NSUInteger 
     }
     BOOL hadFonts = [settings[WTFontAsset] count] || [settings[WTFontLibrary] count] ||
         settings[WTLogoKey][WTCaptionFontFile] || settings[WTSpaceKey][WTCaptionFontFile];
-    BOOL hadSounds = [settings[WTAudioAsset] count] || [settings[WTAudioLibrary] count];
+    BOOL hadSounds = [settings[WTAudioGroups] count] || [settings[WTAudioAsset] count] || [settings[WTAudioLibrary] count];
     WTPruneMissingBackupAssets(settings, missing);
     if (fonts && hadFonts && ![settings[WTFontAsset] count] && ![settings[WTFontLibrary] count] &&
         !settings[WTLogoKey][WTCaptionFontFile] && !settings[WTSpaceKey][WTCaptionFontFile] &&
@@ -148,7 +204,7 @@ NSURL *WTExportBackup(NSDictionary *source, BOOL fonts, BOOL sounds, NSUInteger 
         WTSetLogoSystemFont(settings, NO);
         [settings removeObjectsForKeys:WTBackupCategoryKeys(NO)];
     }
-    if (sounds && hadSounds && ![settings[WTAudioAsset] count] && ![settings[WTAudioLibrary] count]) {
+    if (sounds && hadSounds && ![settings[WTAudioGroups] count] && ![settings[WTAudioAsset] count] && ![settings[WTAudioLibrary] count]) {
         sounds = NO;
         [settings removeObjectsForKeys:WTBackupCategoryKeys(YES)];
     }
@@ -175,7 +231,7 @@ NSURL *WTExportBackup(NSDictionary *source, BOOL fonts, BOOL sounds, NSUInteger 
     return nil;
 }
 
-static BOOL WTBackupCaptionIsValid(id style, NSInteger maxMode) {
+BOOL WTBackupCaptionIsValid(id style, NSInteger maxMode) {
     if (![style isKindOfClass:NSDictionary.class]) return NO;
     id mode = style[@"mode"], text = style[@"text"], font = style[@"font"], background = style[@"background"];
     return (!mode || ([mode isKindOfClass:NSNumber.class] && [mode integerValue] >= 0 && [mode integerValue] <= maxMode)) &&
@@ -240,6 +296,10 @@ NSDictionary *WTStageBackup(NSURL *url, NSDictionary *current, NSMutableArray<NS
             return nil;
         }
     }
+    if (stored[WTKeyCapScale] && !WTValidKeyCapScale(stored[WTKeyCapScale])) {
+        WTBackupError(error, @"备份中的旧版键帽尺寸无效。");
+        return nil;
+    }
     NSMutableDictionary *settings = [WTValidatedSettings(stored) mutableCopy];
     for (NSString *styleKey in @[WTLogoKey, WTSpaceKey]) {
         id style = stored[styleKey];
@@ -251,10 +311,23 @@ NSDictionary *WTStageBackup(NSURL *url, NSDictionary *current, NSMutableArray<NS
             return nil;
         }
     }
-    for (NSString *key in @[WTKeySwaps, WTGlobalKeyShadow, WTKeyColorMode, WTKeyShadowMode, WTExpandClipboard]) {
+    for (NSString *key in @[WTKeyRemovals, WTKeyHitAreas, WTKeySwaps, WTLetterKeyCapScale, WTFunctionKeyCapScale, WTSpaceKeyCapScale, WTKeyCapOverrides, WTGlobalKeyShadow, WTKeyColorMode, WTKeyShadowMode, WTExpandClipboard, WTSkinSurfaces, WTSkinLayers, WTSkinMotion, WTSkinGlass, WTSkinMaterials, WTSkinLegends, WTSkinRegions, WTSkinAmbient, WTAudioGroups]) {
         if (stored[key] && ![stored[key] isEqual:settings[key]]) {
-            WTBackupError(error, @"备份中的换位、配色、阴影或剪贴板设置无效。");
+            WTBackupError(error, @"备份中的换位、配色、贴图、材质、字符、图层、动效、分类音效、阴影或剪贴板设置无效。");
             return nil;
+        }
+    }
+    // Older archives lack per-key radii and continue to use the global value.
+    for (id panel in stored[WTKeyAppearance]) {
+        id keys = stored[WTKeyAppearance][panel];
+        if (![keys isKindOfClass:NSDictionary.class]) continue;
+        for (id key in keys) {
+            id entry = keys[key];
+            if ([entry isKindOfClass:NSDictionary.class] && entry[@"radius"] &&
+                ![entry[@"radius"] isEqual:settings[WTKeyAppearance][panel][key][@"radius"]]) {
+                WTBackupError(error, @"备份中的键帽圆角无效。");
+                return nil;
+            }
         }
     }
     if (!WTBackupSettingsAreValid(settings)) {
@@ -298,6 +371,7 @@ NSDictionary *WTStageBackup(NSURL *url, NSDictionary *current, NSMutableArray<NS
     [NSFileManager.defaultManager removeItemAtURL:staging error:NULL];
     if (!valid) return nil;
 
+    WTRemapSkinImages(settings, replacement);
     NSMutableDictionary *icons = [settings[WTIconAssets] mutableCopy];
     for (NSString *slot in icons.allKeys) {
         id asset = icons[slot];
@@ -328,6 +402,12 @@ NSDictionary *WTStageBackup(NSURL *url, NSDictionary *current, NSMutableArray<NS
             if (asset && ![library containsObject:asset]) [library addObject:asset];
         }
         settings[WTFontLibrary] = library;
+    }
+    if (sounds) {
+        NSMutableDictionary *groups = [NSMutableDictionary new];
+        for (NSString *group in settings[WTAudioGroups])
+            groups[group] = replacement[settings[WTAudioGroups][group][@"file"]];
+        settings[WTAudioGroups] = [groups copy];
     }
     WTBackupKinds kinds = (fonts ? WTBackupFonts : 0) | (sounds ? WTBackupSounds : 0);
     if (includedKinds) *includedKinds = kinds;

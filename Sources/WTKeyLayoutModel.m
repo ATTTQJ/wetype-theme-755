@@ -1,6 +1,8 @@
 #import "WTKeyLayout.h"
 #import <math.h>
 
+NSString *const WTKeyRemovals = @"keyRemovals";
+NSString *const WTKeyHitAreas = @"keyHitAreas";
 NSString *const WTKeyLayouts = @"keyLayouts";
 NSString *const WTKeyReplacementText = @"keyReplacementText";
 NSString *const WTLinkedKeyLayouts = @"linkedKeyLayouts";
@@ -65,11 +67,53 @@ NSDictionary<NSString *, NSString *> *WTQWERTYKeyRoles(NSArray<NSString *> *keys
     return roles;
 }
 
+// Translate only unambiguous resources. Duplicated names require exact native IDs.
+NSString *WTLiveKey(NSString *stored, NSArray<NSString *> *keys) {
+    if (!stored.length) return nil;
+    if ([keys containsObject:stored]) return stored;
+    NSString *name = WTResourceKeyID(stored), *match = nil;
+    if (!name) return nil;
+    for (NSString *key in keys) {
+        if (![WTResourceKeyID(key) isEqual:name]) continue;
+        if (match) return nil;
+        match = key;
+    }
+    return match;
+}
+
+NSDictionary *WTLocalKeyMap(NSDictionary *stored, NSArray<NSString *> *keys) {
+    if (!stored.count) return @{};
+    NSMutableDictionary *local = [NSMutableDictionary new];
+    NSMutableSet *ambiguous = [NSMutableSet new];
+    NSSet *available = [NSSet setWithArray:keys];
+    NSMutableDictionary *byName = nil;
+    for (NSString *name in stored) {
+        if ([available containsObject:name]) { local[name] = stored[name]; continue; }
+        if (!byName) {
+            byName = [NSMutableDictionary new];
+            for (NSString *key in keys) {
+                NSString *resource = WTResourceKeyID(key);
+                if (resource) byName[resource] = byName[resource] ? @"" : key;
+            }
+        }
+        NSString *resource = WTResourceKeyID(name);
+        NSString *key = resource ? byName[resource] : nil;
+        if (!key.length || stored[key] || [ambiguous containsObject:key]) continue;
+        if (local[key]) {
+            [local removeObjectForKey:key];
+            [ambiguous addObject:key];
+        } else local[key] = stored[name];
+    }
+    return local;
+}
+
 NSArray<NSString *> *WTKeySwapPair(NSDictionary *swap, NSString *panel, NSArray<NSString *> *keys,
                                    NSDictionary<NSString *, NSString *> *roles) {
     NSArray *pair = swap[@"keys"];
-    if ([swap[@"panel"] isEqual:panel] && [keys containsObject:pair.firstObject] && [keys containsObject:pair.lastObject])
-        return pair;
+    if ([swap[@"panel"] isEqual:panel]) {
+        NSString *a = WTLiveKey(pair.firstObject, keys), *b = WTLiveKey(pair.lastObject, keys);
+        if (a && b && ![a isEqual:b]) return @[a, b];
+    }
     if (![swap[@"linked"] boolValue]) return nil;
     NSString *first = WTKeySwapRole(pair.firstObject), *second = WTKeySwapRole(pair.lastObject);
     NSString *left = first ? roles[first] : nil, *right = second ? roles[second] : nil;
@@ -150,6 +194,18 @@ NSString *WTResolvedKeyColorKey(NSDictionary *colors, NSString *panel, NSString 
         if (match) return match;
     }
     return local;
+}
+
+NSString *WTLegendStorageKey(NSDictionary *entries, NSString *key) {
+    if (!key.length || entries[key]) return key;
+    NSString *resource = WTResourceKeyID(key);
+    return resource && entries[resource] ? resource : key;
+}
+
+NSNumber *WTKeyRadiusOverride(NSDictionary *keys, NSString *key) {
+    if (!keys.count || !key.length) return nil;
+    NSString *resource = WTResourceKeyID(key);
+    return keys[key][@"radius"] ?: (resource ? keys[resource][@"radius"] : nil);
 }
 
 NSString *WTKeyShadowStorageKey(NSDictionary *keys, NSString *key) {
@@ -237,6 +293,9 @@ NSDictionary *WTValidatedKeyAppearance(id value) {
             id caption = entry[@"caption"];
             if (valid[@"action"] && [caption isKindOfClass:NSString.class] && [caption length] && [caption length] <= 64)
                 valid[@"caption"] = caption;
+            NSNumber *radius = entry[@"radius"];
+            if ([radius isKindOfClass:NSNumber.class] && radius.doubleValue >= 0 && radius.doubleValue <= 22)
+                valid[@"radius"] = radius;
             NSDictionary *shadow = WTValidatedShadow(entry[@"shadow"]);
             if (shadow.count) valid[@"shadow"] = shadow;
             if (valid.count) keys[key] = valid;
@@ -282,6 +341,54 @@ NSDictionary *WTValidatedKeyLayouts(id value) {
     }
     return [panels copy];
 }
+NSDictionary *WTValidatedRemovals(id value) {
+    if (![value isKindOfClass:NSDictionary.class] || [value count] > 48) return @{};
+    for (NSString *panel in value) {
+        NSDictionary *entries = value[panel];
+        if (![panel isKindOfClass:NSString.class] || !panel.length || panel.length > 32 ||
+            ![entries isKindOfClass:NSDictionary.class] || !entries.count || entries.count > 96) return @{};
+        for (NSString *key in entries) {
+            if (![key isKindOfClass:NSString.class] || !key.length || key.length > 96 ||
+                ![@[@"gap", @"space"] containsObject:entries[key]] ||
+                ([entries[key] isEqual:@"space"] && ![WTPanelFunctionSlot(panel, key) isEqual:@"language"])) return @{};
+        }
+    }
+    return [value copy];
+}
+
+NSDictionary *WTLocalRemovals(NSDictionary *stored, NSArray<NSString *> *keys) {
+    NSDictionary *removed = WTLocalKeyMap(stored, keys);
+    // A different host version may expose fewer keys. Never blank the whole panel.
+    return removed.count < keys.count ? removed : @{};
+}
+
+// Touch rectangles are relative to the key itself. A skin can trim a key's
+// margins, but can never make that key intercept a neighboring key.
+NSDictionary *WTValidatedHitAreas(id value) {
+    NSDictionary *areas = WTValidatedKeyLayouts(value);
+    NSMutableDictionary *result = [NSMutableDictionary new];
+    for (NSString *panel in areas) {
+        NSMutableDictionary *valid = [NSMutableDictionary new];
+        for (NSString *key in areas[panel]) {
+            CGRect rect = WTKeyLayoutRect(areas[panel][key]);
+            if (rect.size.width >= .5 && rect.size.height >= .5) valid[key] = areas[panel][key];
+        }
+        if (valid.count) result[panel] = [valid copy];
+    }
+    return [result copy];
+}
+
+CGRect WTKeyTouchFrame(CGRect frame, NSArray *area) {
+    CGRect rect = WTKeyLayoutRect(area);
+    if (CGRectIsNull(rect) || rect.size.width < .5 || rect.size.height < .5) return frame;
+    CGFloat width = MIN(frame.size.width, MAX(18, rect.size.width * frame.size.width));
+    CGFloat height = MIN(frame.size.height, MAX(22, rect.size.height * frame.size.height));
+    CGFloat x = frame.size.width * CGRectGetMidX(rect) - width/2;
+    CGFloat y = frame.size.height * CGRectGetMidY(rect) - height/2;
+    return CGRectMake(frame.origin.x + MIN(MAX(x, 0), frame.size.width - width),
+                      frame.origin.y + MIN(MAX(y, 0), frame.size.height - height), width, height);
+}
+
 NSDictionary *WTValidatedKeyReplacementText(id value) {
     if (![value isKindOfClass:NSDictionary.class]) return @{};
     NSMutableDictionary *panels = [NSMutableDictionary new];

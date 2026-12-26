@@ -1,5 +1,12 @@
 #import "../Sources/WTKeyLayout.h"
 #import <math.h>
+#import <TargetConditionals.h>
+#if TARGET_OS_OSX
+#define CGRectValue rectValue
+#define valueWithCGRect valueWithRect
+#else
+#import <UIKit/UIKit.h>
+#endif
 
 static void WTRequire(BOOL check, const char *message) {
     if (check) return;
@@ -7,8 +14,102 @@ static void WTRequire(BOOL check, const char *message) {
     exit(1);
 }
 
+static void WTTestGeometry(void) {
+    CGRect bounds = CGRectMake(10, 20, 200, 100);
+    CGRect first = CGRectMake(10, 20, 40, 40), second = CGRectMake(60, 20, 40, 40);
+    NSDictionary *base = @{@"1:A":[NSValue valueWithCGRect:first], @"2:B":[NSValue valueWithCGRect:second]};
+    NSArray *keys = base.allKeys;
+    WTRequire([WTLiveKey(@"ini:A", keys) isEqual:@"1:A"] && [WTLiveKey(@"87:KEY_B", keys) isEqual:@"2:B"],
+              "resolve unique imported keys");
+    WTRequire(!WTLiveKey(@"ini:X", @[@"1:X", @"2:X"]) &&
+              !WTLocalKeyMap(@{@"1:X":@1, @"2:X":@2}, @[@"3:X"]).count, "reject ambiguous geometry");
+    NSArray *wide = @[@0, @.5, @.75, @.5];
+    NSDictionary *layout = @{@"ini:A":wide};
+    NSMutableDictionary *sources = [NSMutableDictionary new], *colors = [NSMutableDictionary new];
+    NSDictionary *swap = @{@"panel":@"5", @"keys":@[@"ini:A", @"ini:B"], @"linked":@NO, @"keepColors":@YES};
+    NSDictionary<NSString *, NSValue *> *frames = WTResolveKeyGeometry(bounds, @"5", base, layout, @{},
+        @[swap], swap, sources, colors);
+    WTRequire(frames && CGRectEqualToRect(frames[@"1:A"].CGRectValue, second) &&
+              CGRectEqualToRect(frames[@"2:B"].CGRectValue, CGRectMake(10, 70, 150, 50)) &&
+              [sources[@"2:B"] isEqual:@"1:A"] && [colors isEqual:sources],
+              "span empty columns before applying a swap, including non-zero origins");
+    WTRequire(!WTResolveKeyGeometry(bounds, @"5", base, @{@"1:A":@[@0,@0,@.6,@.4]}, @{}, @[], nil, nil, nil),
+              "reject overlapping keys");
+    WTRequire(!WTResolveKeyGeometry(bounds, @"5", base, @{@"1:A":@[@0,@0,@.08,@.4]}, @{}, @[], nil, nil, nil),
+              "reject tiny keys");
+    WTRequire(CGRectEqualToRect(WTLayoutScale(WTLayoutNormalize(first, bounds), bounds), first), "scale round trip");
+    {
+        // Actual preview: normalized EDGES round to four decimals independently.
+        // Include nonzero bounds and an explicit small but real user edit.
+        CGRect board = CGRectMake(10, 5, 393, 179);
+        CGRect raw = CGRectMake(33.8, 59.2, 35.9, 38.5), norm = WTLayoutNormalize(raw, board);
+        CGFloat l = round(CGRectGetMinX(norm)*10000)/10000, t = round(CGRectGetMinY(norm)*10000)/10000;
+        CGFloat r = round(CGRectGetMaxX(norm)*10000)/10000, b = round(CGRectGetMaxY(norm)*10000)/10000;
+        CGRect saved = CGRectMake(l,t,r-l,b-t), decoded = WTLayoutScale(saved, board);
+        WTRequire(!CGRectEqualToRect(raw, decoded) && CGRectEqualToRect(raw, WTCanonicalCatalogFrame(decoded, raw, board)),
+                  "catalog capture does not create a custom hit region on an unchanged key");
+        frames = WTResolveKeyGeometry(board, @"5", @{@"1:A":[NSValue valueWithCGRect:raw]},
+            @{@"1:A":WTKeyLayoutRectValues(saved)}, @{}, @[], nil, nil, nil);
+        WTRequire(frames && CGRectEqualToRect(frames[@"1:A"].CGRectValue, raw),
+                  "stored editor snapshot follows the native fuzzy hit-test path");
+        CGRect adjusted = CGRectOffset(decoded,.001,0);
+        WTRequire(CGRectEqualToRect(adjusted,WTCanonicalCatalogFrame(adjusted,raw,board)) &&
+                  CGRectEqualToRect(CGRectOffset(raw,1,0),WTCanonicalCatalogFrame(CGRectOffset(raw,1,0),raw,board)),
+                  "keep intentional fractional and one-point edits");
+    }
+    CGRect compact = WTKeyCapRect(first, 2, 75);
+    WTRequire(CGRectEqualToRect(WTKeyCapRect(first, 2, 100), CGRectInset(first, 2, 2)) &&
+              CGRectEqualToRect(compact, CGRectMake(16.5, 26.5, 27, 27)) &&
+              CGRectGetMidX(compact) == CGRectGetMidX(first) && CGRectGetMidY(compact) == CGRectGetMidY(first),
+              "centered cap size preserves spacing and original key geometry");
+    CGRect wideCap = WTKeyCapRect(CGRectMake(15, 80, 160, 30), 3, 75);
+    WTRequire(CGRectContainsRect(CGRectMake(15, 80, 160, 30), wideCap) &&
+              CGRectGetWidth(wideCap) > CGRectGetHeight(wideCap) &&
+              CGRectEqualToRect(WTKeyCapRect(first, 2, 0), WTKeyCapRect(first, 2, 100)),
+              "wide keys shrink within their own footprint and unvalidated settings keep full size");
+    CGRect a = CGRectMake(20, 20, 30, 30), b = CGRectMake(60, 20, 30, 30);
+    NSDictionary<NSString *, NSValue *> *cells = WTKeyCapCells(@{@"A":[NSValue valueWithCGRect:a], @"B":[NSValue valueWithCGRect:b]}, CGRectMake(0,0,120,80));
+    CGRect largerA = WTKeyCapRectInCell(a, 0, 150, cells[@"A"].CGRectValue);
+    CGRect largerB = WTKeyCapRectInCell(b, 0, 150, cells[@"B"].CGRectValue);
+    WTRequire(CGRectGetWidth(largerA) == 40 && CGRectGetHeight(largerA) == 45 &&
+              CGRectGetMidX(largerA) == CGRectGetMidX(a) && CGRectGetMidY(largerA) == CGRectGetMidY(a) &&
+              CGRectGetMaxX(largerA) <= CGRectGetMinX(largerB), "genuine larger caps split free space and keep both centers");
+    CGRect filled = WTKeyCapRectInCell(a, 0, 150, a);
+    WTRequire(CGRectEqualToRect(filled, a) && CGRectGetWidth(WTKeyCapRect(a,2,50)) == 13 &&
+              CGRectEqualToRect(a, WTKeyTouchFrame(a,nil)), "occupied cells cap enlargement; 50 percent preserves the unchanged touch frame");
+    CGRect diagonal = CGRectMake(60,60,30,30);
+    cells = WTKeyCapCells(@{@"A":[NSValue valueWithCGRect:a], @"C":[NSValue valueWithCGRect:diagonal]}, CGRectMake(0,0,120,120));
+    CGRect largerC = WTKeyCapRectInCell(diagonal,0,150,cells[@"C"].CGRectValue);
+    largerA = WTKeyCapRectInCell(a,0,150,cells[@"A"].CGRectValue);
+    WTRequire(CGRectIsEmpty(CGRectIntersection(largerA,largerC)), "diagonal caps share a divider rather than overlapping corners");
+    NSDictionary *board = @{@"1:SPACE":[NSValue valueWithCGRect:first], @"2:CHANGE":[NSValue valueWithCGRect:second]};
+    NSDictionary *rules = @{@"5":@{@"ini:CHANGE":@"space"}, @"1":@{@"ini:ABC":@"space"}};
+    WTRequire([WTValidatedRemovals(rules) isEqual:rules] &&
+              !WTValidatedRemovals(@{@"3":@{@"ini:ABC":@"space"}}).count, "distinguish language and numeric back keys");
+    NSDictionary *removed = WTLocalRemovals(rules[@"5"], board.allKeys);
+    NSDictionary<NSString *, NSValue *> *expanded = WTVisibleKeyGeometry(bounds, @"5", board, @{}, @{}, @[], nil, nil, nil, removed);
+    WTRequire(CGRectEqualToRect(expanded[@"1:SPACE"].CGRectValue, CGRectUnion(first,second)) &&
+              CGRectEqualToRect(expanded[@"2:CHANGE"].CGRectValue,second), "reclaim language key while retaining its native frame");
+    NSDictionary<NSString *, NSValue *> *gap = WTVisibleKeyGeometry(bounds, @"5", board, @{}, @{}, @[], nil, nil, nil,
+        @{@"2:CHANGE":@"gap"});
+    WTRequire([gap isEqual:board] && !WTLocalRemovals(@{@"ini:A":@"gap"}, @[@"1:A"]).count &&
+              !WTLocalRemovals(@{@"ini:A":@"gap"}, @[@"1:A",@"2:A"]).count, "blank spot, whole panel and duplicate safeguards");
+    WTRequire(WTVisibleKeyGeometry(bounds, @"5", base, @{@"1:A":@[@0,@0,@.6,@.4]}, @{}, @[], nil, nil, nil,
+        @{@"2:B":@"gap"}) != nil, "a visible key may extend into a removed neighbor");
+    NSArray *touch = @[@.25,@.25,@.5,@.5];
+    NSDictionary *areas = WTValidatedHitAreas(@{@"5":@{@"1:A":touch, @"2:B":@[@0,@0,@.49,@1]}});
+    WTRequire([areas isEqual:@{@"5":@{@"1:A":touch}}], "filter excessively small touch regions");
+    CGRect hit = WTKeyTouchFrame(first, touch);
+    WTRequire(CGRectContainsRect(first, hit) && hit.size.height == 22 && hit.size.width == 20 &&
+              CGRectGetMidX(hit) == CGRectGetMidX(first) && CGRectGetMidY(hit) == CGRectGetMidY(first),
+              "center and constrain the independent touch region");
+    WTRequire(CGRectEqualToRect(first, WTKeyTouchFrame(first, nil)) &&
+              CGRectEqualToRect(first, WTKeyTouchFrame(first, @[@.5,@.5,@.9,@.9])), "default and invalid touch areas");
+}
+
 int main(void) {
     @autoreleasepool {
+        WTTestGeometry();
         NSArray *rect = WTKeyLayoutRectValues(CGRectMake(.1, .2, .2, .3));
         WTRequire(CGRectEqualToRect(WTKeyLayoutRect(rect), CGRectMake(.1, .2, .2, .3)), "rectangle round trip");
         WTRequire(CGRectIsNull(WTKeyLayoutRect(@[@0.9, @0, @0.2, @0.2])), "out-of-bounds rectangle");

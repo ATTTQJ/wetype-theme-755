@@ -3,6 +3,7 @@
 
 @interface WTAssetSettings : UITableViewController <UIDocumentPickerDelegate>
 @property(nonatomic) WTAssetKind kind;
+@property(nonatomic, copy) NSString *group;
 @property(nonatomic, copy) NSDictionary *values;
 @property(nonatomic, copy) BOOL (^save)(NSDictionary *);
 @end
@@ -13,6 +14,20 @@
 - (NSString *)assetKey { return self.isSound ? WTAudioAsset : WTFontAsset; }
 - (NSString *)libraryKey { return self.isSound ? WTAudioLibrary : WTFontLibrary; }
 - (NSArray<NSDictionary *> *)assets { return WTAssetLibrary(self.values, self.kind); }
+
+- (NSDictionary *)activeAsset {
+    return self.group ? self.values[WTAudioGroups][self.group] : self.values[self.assetKey];
+}
+
+- (void)selectAsset:(NSDictionary *)asset inSettings:(NSMutableDictionary *)next {
+    if (!self.group) {
+        next[self.assetKey] = asset;
+        return;
+    }
+    NSMutableDictionary *groups = [next[WTAudioGroups] mutableCopy] ?: [NSMutableDictionary new];
+    groups[self.group] = asset.count ? asset : nil;
+    next[WTAudioGroups] = [groups copy];
+}
 
 - (BOOL)assetAvailable:(NSDictionary *)asset error:(NSError **)error {
     NSURL *url = WTAssetURL(asset);
@@ -33,6 +48,7 @@
 }
 
 - (NSArray<NSString *> *)presets {
+    if (self.group) return @[@"跟随通用音效"];
     return self.isSound ? @[@"输入法原声"] : @[@"输入法默认", @"系统中等", @"系统圆体"];
 }
 
@@ -67,27 +83,32 @@
     }
     NSMutableDictionary *next = [self.values mutableCopy];
     next[self.libraryKey] = [@[asset] arrayByAddingObjectsFromArray:self.assets];
-    next[self.assetKey] = asset;
+    [self selectAsset:asset inSettings:next];
     if (![self apply:next]) {
         [NSFileManager.defaultManager removeItemAtURL:WTAssetURL(asset) error:nil];
         [self showError:@"保存失败" error:nil];
     }
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.isSound && !self.group ? 4 : 3; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return self.presets.count;
     if (section == 1) return self.assets.count;
-    return self.isSound && [self assetAvailable:self.values[self.assetKey]] ? 2 : 1;
+    if (section == 3) return WTClickGroups().count;
+    return self.isSound && [self assetAvailable:self.activeAsset ?: self.values[self.assetKey]] ? 2 : 1;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (section == 3) return @"分类按键音";
+    if (!section && self.isSound && !self.group) return @"通用音效";
     return section == 1 && self.assets.count ? @"已导入" : nil;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 3) return @"未单独指定的按键跟随通用音效。编辑皮肤时，在「皮肤组件」中勾选按键音即可一起保存。";
     if (section != 2) return nil;
+    if (self.group) return @"选择或导入只改变本类按键。左滑删除会从整个音效库移除文件，所有引用此文件的分类将跟随通用音效。";
     return self.isSound ? @"支持 1 秒以内的 AIFF、WAV、CAF 短音效。键盘播放沿用输入法的按键音开关。"
                         : @"支持 TTF 和 OTF。旧文件缺失时可重新导入原文件。";
 }
@@ -95,7 +116,7 @@
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     cell.textLabel.adjustsFontForContentSizeCategory = YES;
-    NSDictionary *active = self.values[self.assetKey];
+    NSDictionary *active = self.activeAsset;
     if (path.section == 0) {
         cell.textLabel.text = self.presets[path.row];
         if (![self assetAvailable:active] && (self.isSound || path.row == [self.values[WTFont] integerValue]))
@@ -107,6 +128,13 @@
             cell.detailTextLabel.text = @"文件不可用 · 左滑移除";
             cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
         } else if ([asset[@"file"] isEqual:active[@"file"]]) cell.accessoryType = UITableViewCellAccessoryCheckmark;
+    } else if (path.section == 3) {
+        NSString *group = WTClickGroups()[path.row];
+        NSDictionary *asset = self.values[WTAudioGroups][group];
+        cell.textLabel.text = @[@"普通键与标点", @"空格", @"删除", @"回车", @"其他功能键"][path.row];
+        cell.detailTextLabel.text = !asset ? @"跟随通用音效" : [self assetAvailable:asset] ?
+            asset[@"name"] ?: asset[@"file"] : @"文件不可用 · 跟随通用音效";
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     } else {
         cell.textLabel.text = path.row == 0 ? @"从文件导入" : @"试听当前音效";
         cell.textLabel.textColor = UIColor.linkColor;
@@ -116,9 +144,16 @@
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
     [tableView deselectRowAtIndexPath:path animated:YES];
+    if (path.section == 3) {
+        WTAssetSettings *page = (id)WTAssetSettingsController(self.kind, self.values, self.save);
+        page.group = WTClickGroups()[path.row];
+        page.title = [tableView cellForRowAtIndexPath:path].textLabel.text;
+        [self.navigationController pushViewController:page animated:YES];
+        return;
+    }
     if (path.section == 2) {
         if (path.row == 0) [self importAsset];
-        else if (!WTPreviewClickSound(self.values[self.assetKey])) [self showError:@"音效播放失败" error:nil];
+        else if (!WTPreviewClickSound(self.activeAsset ?: self.values[self.assetKey])) [self showError:@"音效播放失败" error:nil];
         return;
     }
 
@@ -131,7 +166,7 @@
         [self showError:self.isSound ? @"无法打开音效文件" : @"无法打开字体文件" error:readError];
         return;
     }
-    next[self.assetKey] = selected;
+    [self selectAsset:selected inSettings:next];
     if (path.section == 0 && !self.isSound) next[WTFont] = @(path.row);
     if (![self apply:next]) [self showError:@"保存失败" error:nil];
 }
@@ -157,7 +192,12 @@
             next[self.assetKey] = @{};
             if (!self.isSound) next[WTFont] = @0;
         }
-        if (!self.isSound) {
+        if (self.isSound) {
+            NSMutableDictionary *groups = [next[WTAudioGroups] mutableCopy];
+            for (NSString *group in groups.allKeys)
+                if ([groups[group][@"file"] isEqual:filename]) [groups removeObjectForKey:group];
+            next[WTAudioGroups] = [groups copy] ?: @{};
+        } else {
             WTRewriteCaptionFontReferences(next, ^NSString *(__unused NSString *styleKey, NSString *selected) {
                 return [selected isEqual:filename] ? nil : selected;
             });

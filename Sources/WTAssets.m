@@ -48,6 +48,8 @@ NSArray<NSDictionary *> *WTAssetLibrary(NSDictionary *settings, WTAssetKind kind
     NSMutableSet<NSString *> *files = [NSMutableSet new];
     NSArray *entries = [saved isKindOfClass:NSArray.class] ? saved : @[];
     if (active && WTAssetURL(active)) entries = [entries arrayByAddingObject:active];
+    if (sound && [settings[WTAudioGroups] count])
+        entries = [entries arrayByAddingObjectsFromArray:[settings[WTAudioGroups] allValues]];
     for (id asset in entries) {
         NSURL *url = WTAssetURL(asset);
         if (url && ![files containsObject:url.lastPathComponent]) {
@@ -75,13 +77,13 @@ static NSString *WTPostScriptName(NSData *data) {
     return name;
 }
 
-static NSData *WTNormalizeIcon(NSData *data) {
+static NSData *WTNormalizeImage(NSData *data, NSUInteger maximum) {
     CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
     if (!source) return nil;
     NSDictionary *options = @{
         (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways:@YES,
         (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform:@YES,
-        (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize:@256,
+        (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize:@(maximum),
     };
     CGImageRef thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)options);
     CFRelease(source);
@@ -112,10 +114,9 @@ static BOOL WTValidateClickFile(NSURL *url) {
     return valid;
 }
 
-NSDictionary *WTImportThemeAsset(NSURL *source, WTAssetKind kind, NSError **error) {
+NSDictionary *WTImportAssetAt(NSURL *source, WTAssetKind kind, NSURL *directory, NSError **error) {
     BOOL font = kind == WTAssetFont;
     BOOL sound = kind == WTAssetAudio;
-    NSURL *directory = WTAssetDirectory();
     if (!directory) {
         WTAssetError(error, @"当前签名未提供主题共享容器。");
         return nil;
@@ -135,7 +136,7 @@ NSDictionary *WTImportThemeAsset(NSURL *source, WTAssetKind kind, NSError **erro
     NSUInteger limit = sound ? 1024 * 1024 : font ? 32 * 1024 * 1024 : 12 * 1024 * 1024;
     NSData *data = nil;
     if (hasSize && fileSize.unsignedLongLongValue > limit) {
-        WTAssetError(error, sound ? @"音效文件超过 1 MB。" : font ? @"字体文件超过 32 MB。" : @"图标文件超过 12 MB。");
+        WTAssetError(error, sound ? @"音效文件超过 1 MB。" : font ? @"字体文件超过 32 MB。" : @"图片文件超过 12 MB。");
     } else if (hasSize) {
         if (sound && !WTValidateClickFile(source)) {
             WTAssetError(error, @"请使用 1 秒以内的 PCM 或 IMA4 短音效。");
@@ -150,22 +151,30 @@ NSDictionary *WTImportThemeAsset(NSURL *source, WTAssetKind kind, NSError **erro
         return nil;
     }
     NSString *postScript = font ? WTPostScriptName(data) : nil;
-    if (kind == WTAssetIcon) data = WTNormalizeIcon(data);
+    if (!font && !sound) data = WTNormalizeImage(data, kind == WTAssetBackground ? 1440 : kind == WTAssetKeycap ? 384 : 256);
     if ((font && !postScript.length) || !data.length) {
-        WTAssetError(error, font ? @"无法读取这个字体。" : @"无法读取这个图标。");
+        WTAssetError(error, font ? @"无法读取这个字体。" : @"无法读取这个图片。");
         return nil;
     }
     if (![NSFileManager.defaultManager createDirectoryAtURL:directory
                                  withIntermediateDirectories:YES attributes:nil error:error]) return nil;
     if (sound && [extension isEqual:@"aiff"]) extension = @"aif";
     NSString *filename = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:
-                          kind == WTAssetIcon ? @"png" : extension];
+                          !font && !sound ? @"png" : extension];
     NSURL *destination = [directory URLByAppendingPathComponent:filename];
     NSDataWritingOptions options = NSDataWritingAtomic;
     if (font || sound) options |= NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication;
     if (![data writeToURL:destination options:options error:error]) return nil;
     return @{@"file":filename, @"name":source.lastPathComponent ?: filename,
              @"postScript":postScript ?: @""};
+}
+
+NSDictionary *WTImportThemeAsset(NSURL *source, WTAssetKind kind, NSError **error) {
+    return WTImportAssetAt(source, kind, WTAssetDirectory(), error);
+}
+
+NSDictionary *WTImportSkinImage(NSURL *source, BOOL background, NSURL *directory, NSError **error) {
+    return WTImportAssetAt(source, background ? WTAssetBackground : WTAssetKeycap, directory, error);
 }
 
 static NSData *WTMapThemeFont(NSURL *url, NSError **error) {
@@ -201,11 +210,20 @@ static BOOL WTFontNeedsLoad(WTLoadedThemeFont *entry, NSString *revision) {
     return entry.retryAfter > 0 && NSProcessInfo.processInfo.systemUptime >= entry.retryAfter;
 }
 
-static WTLoadedThemeFont *WTReadFontEntry(NSString *filename, NSString *revision, NSString *source, CGFloat size) {
+static NSURL *WTDisplayAssetURL(NSDictionary *asset, NSURL *draft) {
+    if ([draft isKindOfClass:NSURL.class] && draft.isFileURL) {
+        NSString *file = WTAssetFileName(asset);
+        NSURL *privateURL = file ? [draft URLByAppendingPathComponent:file] : nil;
+        if (privateURL && [NSFileManager.defaultManager fileExistsAtPath:privateURL.path]) return privateURL;
+    }
+    return WTAssetURL(asset);
+}
+
+static WTLoadedThemeFont *WTReadFontEntry(NSString *filename, NSString *revision, NSString *source, CGFloat size, NSURL *draft) {
     WTLoadedThemeFont *entry = [WTLoadedThemeFont new];
     entry.revision = revision;
     if (!WTValidatedCaptionFontFile(filename)) return entry;
-    NSURL *url = WTAssetURL(@{@"file":filename});
+    NSURL *url = WTDisplayAssetURL(@{@"file":filename}, draft);
     NSError *error = nil;
     NSData *data = url ? WTMapThemeFont(url, &error) : nil;
     NSString *tag = WTDiagnosticPathTag(filename);
@@ -244,7 +262,7 @@ static WTLoadedThemeFont *WTReadFontEntry(NSString *filename, NSString *revision
     return entry;
 }
 
-static UIFont *WTCustomThemeFont(NSString *filename, NSString *revision, NSString *source, UIFont *base) {
+static UIFont *WTCustomThemeFont(NSString *filename, NSString *revision, NSString *source, UIFont *base, NSURL *draft) {
     if (![filename isKindOfClass:NSString.class] || !filename.length || filename.length > 48) return nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -259,7 +277,7 @@ static UIFont *WTCustomThemeFont(NSString *filename, NSString *revision, NSStrin
             loaded = [WTLoadedThemeFonts objectForKey:filename];
             if (WTFontNeedsLoad(loaded, revision)) {
                 BOOL retrying = loaded != nil;
-                loaded = WTReadFontEntry(filename, revision, source, base.pointSize);
+                loaded = WTReadFontEntry(filename, revision, source, base.pointSize, draft);
                 [WTLoadedThemeFonts setObject:loaded forKey:filename];
                 if (retrying && loaded.face) atomic_fetch_add_explicit(&WTFontGeneration, 1, memory_order_relaxed);
             }
@@ -282,7 +300,7 @@ NSUInteger WTThemeFontGeneration(void) {
 
 UIFont *WTThemeFont(NSDictionary *settings, UIFont *base) {
     if (![base isKindOfClass:UIFont.class]) return base;
-    return WTCustomThemeFont(settings[WTFontAsset][@"file"], settings[WTRevision] ?: @"", @"全局", base) ?:
+    return WTCustomThemeFont(settings[WTFontAsset][@"file"], settings[WTRevision] ?: @"", @"全局", base, settings[@"WTPreviewAssetDirectory"]) ?:
            WTFontWithChoice(base, [settings[WTFont] integerValue]);
 }
 
@@ -290,7 +308,7 @@ UIFont *WTThemeCaptionFont(NSDictionary *settings, NSString *styleKey, UIFont *b
     NSDictionary *style = settings[styleKey];
     if ([styleKey isEqual:WTLogoKey] && WTLogoUsesSystemFont(style)) return base;
     NSString *filename = style[WTCaptionFontFile];
-    UIFont *local = WTCustomThemeFont(filename, settings[WTRevision] ?: @"", [styleKey isEqual:WTLogoKey] ? @"Logo" : @"空格", base);
+    UIFont *local = WTCustomThemeFont(filename, settings[WTRevision] ?: @"", [styleKey isEqual:WTLogoKey] ? @"Logo" : @"空格", base, settings[@"WTPreviewAssetDirectory"]);
     return local ?: WTThemeFont(settings, base);
 }
 
@@ -336,7 +354,7 @@ UIImage *WTThemeImage(NSDictionary *settings, NSString *slot) {
     NSNumber *retryAfter = [WTMissingThemeImages objectForKey:filename];
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (retryAfter && now < retryAfter.doubleValue) return nil;
-    NSURL *url = WTAssetURL(asset);
+    NSURL *url = WTDisplayAssetURL(asset, settings[@"WTPreviewAssetDirectory"]);
     image = url ? [UIImage imageWithContentsOfFile:url.path] : nil;
     if (image) {
         [WTMissingThemeImages removeObjectForKey:filename];

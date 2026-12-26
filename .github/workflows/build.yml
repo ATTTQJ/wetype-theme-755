@@ -1,6 +1,8 @@
 name: Build WeType Theme
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -20,12 +22,44 @@ jobs:
           xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -framework Foundation \
             Sources/WTAppGroupResolver.m Sources/WTSharedStorage.m scripts/test-app-groups.m -o "$test_dir/test-app-groups"
           "$test_dir/test-app-groups"
+      - name: Test idle candidate state and layout
+        run: |
+          test_dir=$(mktemp -d)
+          xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror scripts/test-idle-policy.c -o "$test_dir/test-idle-policy"
+          "$test_dir/test-idle-policy"
+      - name: Test native extra-band cap and fail-open geometry
+        run: |
+          test_dir=$(mktemp -d)
+          xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror scripts/test-top-gap.c -o "$test_dir/test-top-gap"
+          "$test_dir/test-top-gap"
+      - name: Test native settings-entry policy and precise skin values
+        run: |
+          test_dir=$(mktemp -d)
+          xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror scripts/test-app-entry-policy.c -o "$test_dir/test-app-entry-policy"
+          "$test_dir/test-app-entry-policy"
+          xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror scripts/test-skin-numbers.c -o "$test_dir/test-skin-numbers"
+          "$test_dir/test-skin-numbers"
+      - name: Test observed preview upper-title visibility
+        run: |
+          test_dir=$(mktemp -d)
+          xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror scripts/test-preview-hint-policy.c -o "$test_dir/test-preview-hint-policy"
+          "$test_dir/test-preview-hint-policy"
+          xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror scripts/test-touch-routing.c -o "$test_dir/test-touch-routing"
+          "$test_dir/test-touch-routing"
+          xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror scripts/test-preview-chrome-policy.c -o "$test_dir/test-preview-chrome-policy"
+          "$test_dir/test-preview-chrome-policy"
+          xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror scripts/test-runtime-work.c -o "$test_dir/test-runtime-work"
+          "$test_dir/test-runtime-work"
+          xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror scripts/test-log-flow.c -o "$test_dir/test-log-flow"
+          "$test_dir/test-log-flow"
       - name: Test key layout settings
         run: |
           test_dir=$(mktemp -d)
           xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -framework Foundation -framework CoreGraphics \
-            Sources/WTKeyLayoutModel.m scripts/test-key-layout.m -o "$test_dir/test-key-layout"
+            Sources/WTKeyLayoutModel.m Sources/WTKeyGeometry.m scripts/test-key-layout.m -o "$test_dir/test-key-layout"
           "$test_dir/test-key-layout"
+      - name: Test preview catalog coalescing and suspend flush
+        run: bash scripts/test-preview-catalog.sh
       - name: Test caption font references
         run: |
           test_dir=$(mktemp -d)
@@ -36,7 +70,7 @@ jobs:
         run: |
           test_dir=$(mktemp -d)
           xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -framework Foundation -framework CoreGraphics \
-            Sources/WTThemeModel.m Sources/WTAssetStore.m Sources/WTBackupArchive.m Sources/WTPrivateBackup.m Sources/WTNativeSettingsFile.m Sources/WTKeyLayoutModel.m \
+            -framework ImageIO Sources/WTThemeModel.m Sources/WTSkinArchive.m Sources/WTSkinDocument.m Sources/WTSkinParts.m Sources/WTAssetStore.m Sources/WTBackupArchive.m Sources/WTPrivateBackup.m Sources/WTNativeSettingsFile.m Sources/WTKeyLayoutModel.m \
             Sources/WTCaptionFont.m scripts/test-backup.m -o "$test_dir/test-backup"
           "$test_dir/test-backup"
       - name: Test native settings file reads
@@ -58,15 +92,15 @@ jobs:
           version=$(sed -nE 's/^NSString \*const WTVersion = @"([0-9]+\.[0-9]+\.[0-9]+)";$/\1/p' Sources/WTTheme.m)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           printf 'value=%s\n' "$version" >> "$GITHUB_OUTPUT"
-      - name: Build for iPhone
-        run: bash scripts/build.sh
-      - name: Upload theme dylibs
+      - name: Build six dedicated iPhone dylibs
+        run: bash scripts/build.sh --split-only
+      - name: Package and verify the LCSign DEB
+        run: python3 scripts/package-lcsign.py --dist dist --version "${{ steps.version.outputs.value }}"
+      - name: Upload LCSign DEB
         uses: actions/upload-artifact@v4
         with:
-          name: WeTypeTheme-4.0.4-759-arm64
-          path: |
-            dist/WeTypeTheme*.dylib
-            dist/SHA256.txt
+          name: WeTypeTheme-LCSign-Split
+          path: dist/WeTypeTheme-${{ steps.version.outputs.value }}-LCSign-Split.deb
           if-no-files-found: error
 
   publish:
@@ -77,10 +111,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download the tested build
+      - name: Download the tested LCSign DEB
         uses: actions/download-artifact@v4
         with:
-          name: WeTypeTheme-4.0.4-759-arm64
+          name: WeTypeTheme-LCSign-Split
           path: dist
       - name: Publish release
         env:
@@ -90,16 +124,19 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum --check --strict SHA256.txt
-          shopt -s nullglob
-          libraries=(WeTypeTheme*.dylib)
-          test "${#libraries[@]}" -eq 7
-          archive="WeTypeTheme-${VERSION}-arm64.zip"
-          zip -q "$archive" "${libraries[@]}" SHA256.txt
+          shopt -s nullglob dotglob
+          files=(*)
+          test "${#files[@]}" -eq 1
+          archive="WeTypeTheme-${VERSION}-LCSign-Split.deb"
+          test "${files[0]}" = "$archive"
+          test -s "$archive"
+          test "$(dpkg-deb --field "$archive" Version)" = "$VERSION"
+          test "$(dpkg-deb --field "$archive" Architecture)" = "iphoneos-arm64"
+          sha256sum "$archive"
 
           tag="v${VERSION}-build.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}"
-          notes=$(printf '压缩包包含七份 arm64 插件和 SHA256.txt。\n\n提交 `%s` · [构建记录](%s)' "$GITHUB_SHA" "$run_url")
+          notes=$(printf 'LCSign 单一 DEB，包含六个独立 arm64 dylib 及对应的精确 Bundle 自动注入规则。适用微信输入法 4.0.4（759）和 4.0.2（755）。导入 LCSign 后核对分配目标，不要混装旧版或 Universal。\n\n提交 `%s` · [构建记录](%s)' "$GITHUB_SHA" "$run_url")
           gh release create "$tag" "$archive" \
             --target "$GITHUB_SHA" --title "WeTypeTheme ${VERSION} · 构建 ${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" \
             --notes "$notes" --latest

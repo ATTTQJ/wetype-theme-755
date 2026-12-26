@@ -1,8 +1,9 @@
 #import "WTKeyLayout.h"
-#import "WTTheme.h"
+#import "WTEditableSettings.h"
 
 static BOOL WTWriteAppearance(NSDictionary *selection, NSDictionary *changes, NSArray *removed, BOOL removeText, NSError **error) {
-    NSMutableDictionary *settings = [WTReadSettings() mutableCopy];
+    NSMutableDictionary *settings = [WTReadEditableSettings(error) mutableCopy];
+    if (!settings) return NO;
     NSString *panel = selection[@"panel"], *key = selection[@"key"];
     NSMutableDictionary *panels = [settings[WTKeyAppearance] mutableCopy];
     NSMutableDictionary *keys = [panels[panel] mutableCopy] ?: [NSMutableDictionary new];
@@ -206,7 +207,9 @@ static void WTStoreShadow(NSMutableDictionary *settings, NSDictionary *selection
 }
 
 - (void)saveShadow:(NSDictionary *)shadow {
-    NSMutableDictionary *settings = [WTReadSettings() mutableCopy];
+    NSError *error = nil;
+    NSMutableDictionary *settings = [WTReadEditableSettings(&error) mutableCopy];
+    if (!settings) { WTShowKeySettingsError(self, error); [self.tableView reloadData]; return; }
     WTStoreShadow(settings, self.selection, WTValidatedShadow(shadow));
     if (self.save(settings)) self.shadow = WTStoredShadow(settings, self.selection);
     else WTShowKeySettingsError(self, nil);
@@ -231,7 +234,9 @@ static void WTStoreShadow(NSMutableDictionary *settings, NSDictionary *selection
     if (path.section != 0 || path.row != 0) return;
     NSDictionary *selection = self.selection;
     NSString *history = selection ? [NSString stringWithFormat:@"shadow.%@.%@", selection[@"panel"], selection[@"key"]] : @"shadow.global";
-    UIViewController *colors = WTColorControllerWithStorage(@"阴影颜色", history, UIColor.blackColor, WTReadSettings(),
+    NSDictionary *current = WTReadEditableSettings(NULL);
+    if (!current) { WTEditReadAlert(self); return; }
+    UIViewController *colors = WTColorControllerWithStorage(@"阴影颜色", history, UIColor.blackColor, current,
         ^NSArray *(NSDictionary *settings) { return WTStoredShadow(settings, selection)[@"color"]; },
         ^(NSMutableDictionary *settings, NSArray *color) {
             NSMutableDictionary *shadow = [WTStoredShadow(settings, selection) mutableCopy];
@@ -270,7 +275,8 @@ static void WTStoreShadow(NSMutableDictionary *settings, NSDictionary *selection
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     self.title = self.selection[@"caption"];
-    self.values = WTReadSettings();
+    self.values = WTReadEditableSettings(NULL);
+    if (!self.values) WTEditReadAlert(self);
     [self.tableView reloadData];
 }
 
@@ -314,6 +320,7 @@ static void WTStoreShadow(NSMutableDictionary *settings, NSDictionary *selection
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
     [tableView deselectRowAtIndexPath:path animated:YES];
+    if (!self.values) { WTEditReadAlert(self); return; }
     UIViewController *page = nil;
     if (path.section == 1) page = WTLayoutShadowSettings(self.selection, self.save);
     else {

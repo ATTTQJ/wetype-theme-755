@@ -1,5 +1,10 @@
+#import "WTGlass.h"
+#import "WTIdlePolicy.h"
+#import "WTTopGap.h"
 #import <sys/stat.h>
 #import "WTTheme.h"
+#import "WTSkinSurface.h"
+#import "WTSkinMotion.h"
 #import "WTKeyLayout.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
@@ -27,9 +32,16 @@ static void (*WTOriginalControlCenterLayout)(UIView *, SEL);
 static void (*WTOriginalLogoHidden)(UIButton *, SEL, BOOL);
 static void (*WTOriginalLogoAlpha)(UIButton *, SEL, CGFloat);
 static __weak UIButton *WTMainLogoButton;
+// Chrome ownership and the optional tool detour belong to a particular keyboard instance.
+static char WTIdleOwnsChromeKey, WTIdleToolsKey;
+static char WTIdleRowKey, WTIdlePendingKey, WTIdleCachedRowKey;
+static void WTIdleRemoveRow(UIView *input);
+static void WTTrimHiddenIdleRow(UIView *input);
+static void WTIdleNativeChanged(UIView *bar);
 static BOOL (*WTOriginalButtonPointInside)(UIButton *, SEL, CGPoint, UIEvent *);
 static char WTNativeRadiusKey;
 static __weak UIView *WTInputRoot;
+static BOOL WTAmbientSession;
 static dispatch_source_t WTSettingsObserver;
 static __weak UIView *WTLastAppliedRoot;
 static NSDictionary *WTLastAppliedSettings;
@@ -63,7 +75,7 @@ static void (*WTOriginalCandidateFocus)(UIView *, SEL);
 static void (*WTOriginalCandidateCellLayout)(UIView *, SEL);
 static void (*WTOriginalSplitCandidateLayout)(UIView *, SEL);
 static CGFloat (*WTOriginalCandidateWidth)(id, SEL, id, NSDictionary *, CGFloat, CGFloat);
-static Class WTCandidateViewClass;
+static Class WTCandidateViewClass, WTSplitViewClass;
 static Class WTCandidateCellClass;
 static Class WTKeyboardKeyClass;
 static Class WTFunctionToolbarClass;
@@ -86,7 +98,23 @@ static char WTLabelSizeFrameKey;
 static char WTCandidateFocusKey;
 static id (*WTOriginalCandidateFont)(id, SEL);
 static id (*WTOriginalIcon)(id, SEL);
-static char WTMaskKey;
+static char WTMaskKey, WTNestedCapMaskHostKey, WTCapMaskRadiusKey, WTCapMaskRectKey, WTCapGeometryKey, WTCapLayoutActiveKey, WTCapKeyGeometryKey;
+
+@interface WTKeyCapGeometry : NSObject
+@property(nonatomic) CGRect bounds;
+@property(nonatomic) CGRect renderedRect;
+@property(nonatomic) CGRect nativeRect; // native background in key coordinates
+@property(nonatomic) CGRect cell;
+@property(nonatomic) BOOL ordinaryMask;
+@property(nonatomic) CGFloat gap, percent;
+@property(nonatomic) BOOL expanded, needsMask;
+@property(nonatomic) CATransform3D baseTransform, appliedTransform;
+@property(nonatomic) CGPoint basePosition, appliedPosition, anchor;
+@property(nonatomic, weak) CALayer *container;
+@property(nonatomic, weak) CALayer *maskHost;
+@end
+@implementation WTKeyCapGeometry
+@end
 static char WTBaseTintKey;
 static char WTPanelColorLayerKey;
 static char WTKeyFontActiveKey;
@@ -105,6 +133,29 @@ static char WTNativeReturnHiddenKey;
 
 static BOOL WTOn(void) { return [WTCurrent[WTEnabled] boolValue]; }
 
+// Resolve feature flags once per immutable settings snapshot, outside the key drawing path.
+static NSDictionary *WTKeyMotionStyle;
+static BOOL WTAnyCapResizing;
+static NSDictionary *WTKeySurfaces;
+static NSDictionary *WTKeyMaterials;
+
+static NSDictionary *WTKeyEntries(NSDictionary *entries) {
+    NSUInteger backgrounds = (entries[@"light.background"] != nil) + (entries[@"dark.background"] != nil);
+    return entries.count > backgrounds ? entries : nil;
+}
+
+static void WTSetRenderSettings(NSDictionary *snapshot) {
+    if (snapshot == WTCurrent) return;
+    WTCurrent = snapshot;
+    WTSetTopGapOptions(snapshot[WTSkinRegions][@"panel"], WTKeyboardController);
+    WTAnyCapResizing = WTOn() && ([snapshot[WTGap] doubleValue] > 0 || WTKeyCapSizingActive(snapshot));
+    NSDictionary *motion = WTOn() ? snapshot[WTSkinMotion] : nil;
+    if (WTKeyMotionStyle && ![WTKeyMotionStyle isEqual:motion]) WTStopAllKeyMotion();
+    WTKeyMotionStyle = motion.count ? motion : nil;
+    WTKeySurfaces = WTOn() ? WTKeyEntries(snapshot[WTSkinSurfaces]) : nil;
+    WTKeyMaterials = WTOn() ? WTKeyEntries(snapshot[WTSkinMaterials]) : nil;
+}
+
 static BOOL WTDark(id object) {
     return [object isKindOfClass:UIView.class] &&
            ((UIView *)object).traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
@@ -119,9 +170,16 @@ static NSString *WTKeyName(id key) {
     id config = WTObject(item, NSSelectorFromString(@"config"));
     id name = WTObject(config, NSSelectorFromString(@"name"));
     if (![name isKindOfClass:NSString.class]) return nil;
-    NSString *value = [[name stringByTrimmingCharactersInSet:
-                        [NSCharacterSet characterSetWithCharactersInString:@"[]"]] uppercaseString];
-    return [value hasPrefix:@"KEY_"] ? [value substringFromIndex:4] : value;
+    static char nameStamp;
+    NSArray *stamp = objc_getAssociatedObject(key, &nameStamp);
+    if (stamp && [stamp[0] isEqualToString:name]) return stamp[1];
+    static NSCharacterSet *brackets;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ brackets = [NSCharacterSet characterSetWithCharactersInString:@"[]"]; });
+    NSString *value = [[name stringByTrimmingCharactersInSet:brackets] uppercaseString];
+    if ([value hasPrefix:@"KEY_"]) value = [value substringFromIndex:4];
+    objc_setAssociatedObject(key, &nameStamp, @[[name copy], value], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return value;
 }
 
 static BOOL WTHighlighted(id view) {
@@ -162,8 +220,21 @@ static UIColor *WTKeySpecificTint(UIView *key) {
     return WTOn() ? WTKeySpecificColor(WTKeyColorSource(key), @"tint") : nil;
 }
 
+static BOOL WTDocumentHasText;
+static UIColor *WTReturnFill(UIView *key) {
+    NSDictionary *spec = WTCurrent[WTSkinRegions][@"return"];
+    if (!WTOn() || ![spec[@"enabled"] boolValue] || WTHighlighted(key) ||
+        (![key isKindOfClass:WTReturnKeyClass] && ![WTFunctionSlot(key) isEqual:@"return"])) return nil;
+    BOOL dark = WTDark(key);
+    return WTRegionColor(spec, dark, WTDocumentHasText ? @"Active" : @"Empty") ?:
+        (WTDocumentHasText ? UIColor.systemBlueColor : dark ? [UIColor colorWithWhite:.28 alpha:1] : UIColor.whiteColor);
+}
+
 static UIColor *WTKeyFillOverride(id key) {
-    if (!WTOn() || !WTKeyName(key).length) return nil;
+    if (!WTOn()) return nil;
+    UIColor *stateFill = WTReturnFill(key);
+    if (stateFill) return stateFill;
+    if (!WTKeyName(key).length) return nil;
     UIView *source = WTKeyColorSource(key);
     NSString *slot = WTFunctionSlot(source);
     BOOL mainKey = !slot || [slot isEqual:@"space"];
@@ -177,13 +248,21 @@ static UIColor *WTBackground(id key, SEL selector) {
     return WTKeyFillOverride(key) ?: WTOriginalBackground(WTOn() ? WTKeyColorSource(key) : key, selector);
 }
 
+static BOOL WTUsesTranslucentKeyFill(UIView *key) {
+    UIColor *fill = WTKeyFillOverride(key);
+    return fill && CGColorGetAlpha(fill.CGColor) < 1.0;
+}
+
 static UIColor *WTKeyShadowColor(UIView *key, SEL selector) {
-    return WTHasCustomKeyShadow(key) ? UIColor.clearColor : WTOriginalKeyShadowColor(key, selector);
+    if (WTHasCustomKeyShadow(key)) return UIColor.clearColor;
+    if (WTOn() && [WTFunctionSlot(key) isEqual:@"back"] && WTUsesTranslucentKeyFill(key))
+        return UIColor.clearColor;
+    return WTOriginalKeyShadowColor(key, selector);
 }
 
 static UIImage *WTForeground(id key, SEL selector) {
-    UIColor *fill = WTKeyFillOverride(key);
-    if (fill && CGColorGetAlpha(fill.CGColor) < 1.0 && ![WTFunctionSlot(key) isEqual:@"back"]) return nil;
+    // The return arrow is drawn by WTKeyIcon. This layer only adds keycap decoration.
+    if (WTUsesTranslucentKeyFill(key)) return nil;
     return WTOriginalForeground(key, selector);
 }
 
@@ -194,8 +273,9 @@ static CGFloat WTItemRadius(id item, SEL selector) {
 // STYLE_BACK_GREEN supplies a white arrow. A theme may replace its green
 // background with a nearly white key. Keep the original shape and change only its ink.
 static UIColor *WTBackArrowTint(UIView *key) {
-    if (![WTFunctionSlot(key) isEqual:@"back"]) return nil;
-    UIColor *fill = WTKeyFillOverride(key);
+    UIColor *fill = WTReturnFill(key);
+    if (!fill && ![WTFunctionSlot(key) isEqual:@"back"]) return nil;
+    if (!fill) fill = WTKeyFillOverride(key);
     CGFloat r, g, b, alpha;
     if (!fill || ![fill getRed:&r green:&g blue:&b alpha:&alpha]) return nil;
     CGFloat brightness = alpha * (.299*r + .587*g + .114*b) + (1-alpha) * (WTDark(key) ? .12 : .9);
@@ -357,14 +437,27 @@ static void WTStyleKeyLabels(UIView *key) {
     objc_setAssociatedObject(key, &WTKeyFontActiveKey, style ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+// Some panels update Shift and the secondary symbol without laying out the key.
+static void WTRefreshLegendTitle(UIView *key, NSString *title, BOOL hint) {
+    static char mainToken, hintToken;
+    if (!WTOn() || ![WTCurrent[WTSkinLegends] count]) return;
+    const void *token = hint ? &hintToken : &mainToken;
+    NSString *value = [title isKindOfClass:NSString.class] ? title : @"";
+    if ([value isEqual:objc_getAssociatedObject(key, token)]) return;
+    objc_setAssociatedObject(key, token, value, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    [key setNeedsLayout];
+}
+
 static void WTSetTitle(id key, SEL selector, NSString *title) {
     WTOriginalSetTitle(key, selector, title);
     WTStyleKeyLabels(key);
+    WTRefreshLegendTitle(key, title, NO);
 }
 
 static void WTSetUpTitle(id key, SEL selector, NSString *title) {
     WTOriginalSetUpTitle(key, selector, title);
     WTStyleKeyLabels(key);
+    WTRefreshLegendTitle(key, title, YES);
 }
 
 static UIFont *WTCandidateFont(id view, SEL selector) {
@@ -398,8 +491,15 @@ static NSCache<NSArray *, UIImage *> *WTKeyboardRenderedIcons(void) {
 static UIImage *WTKeyIcon(id key, SEL selector) {
     UIImage *original = WTOriginalIcon(key, selector);
     if (!WTOn()) return original;
+    if ([WTKeyPanelIdentifier(key) isEqual:@"2"] && [WTFunctionSlot(key) isEqual:@"back"]) return nil;
     if (![original isKindOfClass:UIImage.class]) {
         if (![WTFunctionSlot(key) isEqual:@"back"]) return original;
+        // 4.0.4: t9_number uses STYLE_BACK_WHITE + TITLE=返回. Only
+        // icon-only styles need the missing native glyph fallback.
+        NSString *panel = WTKeyPanelIdentifier(key);
+        id title = WTObject(key, NSSelectorFromString(@"mainTextForCurrentState"));
+        if ([title isKindOfClass:NSString.class] && [title length]) return original;
+        if (![@[@"3", @"7", @"8", @"9"] containsObject:panel ?: @""]) return original;
         original = [UIImage imageNamed:@"icon_keys_return" inBundle:NSBundle.mainBundle
                  compatibleWithTraitCollection:((UIView *)key).traitCollection];
         if (!original) return nil;
@@ -493,7 +593,7 @@ static void WTUpdateReturnIcon(UIView *key) {
     }
     overlay.frame = CGRectMake(CGRectGetMidX(key.bounds) - width / 2,
                                CGRectGetMidY(key.bounds) - height / 2, width, height);
-    UIColor *tint = WTKeySpecificTint(key);
+    UIColor *tint = WTKeySpecificTint(key) ?: WTBackArrowTint(key);
     overlay.image = tint ? [custom imageWithTintColor:tint renderingMode:UIImageRenderingModeAlwaysOriginal] : custom;
     overlay.alpha = label.alpha;
     label.hidden = YES;
@@ -505,47 +605,277 @@ static void WTReturnStyleChanged(UIView *key, SEL selector) {
         [key setNeedsLayout];
 }
 
+static NSDictionary *WTKeyDetail(UIView *key, NSDictionary *items) {
+    if (!items) return nil;
+    UIView *source = WTKeyColorSource(key);
+    BOOL dark = WTDark(key);
+    NSString *pressed = WTHighlighted(key) ? WTKeyIndividualColorKey(source, items, dark, @"pressed") : nil;
+    if (pressed && items[pressed]) return items[pressed];
+    NSString *fill = WTKeyIndividualColorKey(source, items, dark, @"fill");
+    return fill ? items[fill] : nil;
+}
+
+// Never replace a mask the native key owns. With an ordinary (untransformed)
+// native mask we can additionally clip its alpha using our own nested mask.
+// If it has another mask already, preserve that native masking chain.
+static CALayer *WTKeyCapMaskHost(CALayer *layer, CAShapeLayer *capMask) {
+    CALayer *native = layer.mask;
+    if (!native || native == capMask) return layer;
+    if (!CATransform3DIsIdentity(native.transform) || (native.mask && native.mask != capMask)) return nil;
+    return native;
+}
+
+static BOOL WTCapGeometryMatchesLayer(WTKeyCapGeometry *geometry, CALayer *layer) {
+    return geometry && geometry.container == layer.superlayer && CGPointEqualToPoint(geometry.anchor, layer.anchorPoint) &&
+           CGRectEqualToRect(geometry.bounds, layer.bounds) &&
+           CATransform3DEqualToTransform(geometry.appliedTransform, layer.transform) &&
+           CGPointEqualToPoint(geometry.appliedPosition, layer.position);
+}
+
+CGRect WTKeyCapLayerRect(UIView *key, CALayer *layer, NSDictionary *settings) {
+    if (!layer || ![settings[WTEnabled] boolValue]) return layer ? layer.bounds : CGRectZero;
+    if (settings == WTCurrent && !WTAnyCapResizing) return layer.bounds;
+    CGFloat gap = [settings[WTGap] doubleValue];
+    if (!gap && settings != WTCurrent && !WTKeyCapSizingActive(settings)) return layer.bounds;
+    CGFloat scale = WTLayoutKeyCapScale(key, settings);
+    if (!gap && scale == 100) return layer.bounds;
+    WTKeyCapGeometry *geometry = objc_getAssociatedObject(layer, &WTCapGeometryKey);
+    if (geometry.gap == gap && geometry.percent == scale && WTCapGeometryMatchesLayer(geometry, layer))
+        return geometry.renderedRect;
+    CAShapeLayer *capMask = objc_getAssociatedObject(layer, &WTMaskKey);
+    // Before a key has laid out, use only its safe local extent. Actual expansion
+    // is performed once by WTPrepareKeyCap, never on a highlight callback.
+    if (!WTKeyCapMaskHost(layer, capMask) || CGRectGetWidth(layer.bounds) < 12 || CGRectGetHeight(layer.bounds) < 12)
+        scale = 100;
+    return WTKeyCapRect(layer.bounds, gap, scale);
+}
+
+static void WTApplyKeyCapMask(CALayer *layer, CGRect frame, CGFloat radius) {
+    CAShapeLayer *capMask = objc_getAssociatedObject(layer, &WTMaskKey);
+    CALayer *host = WTKeyCapMaskHost(layer, capMask);
+    CALayer *previous = objc_getAssociatedObject(layer, &WTNestedCapMaskHostKey);
+    BOOL needsMask = host && !CGRectIsEmpty(frame) && !CGRectEqualToRect(frame, layer.bounds) &&
+        CGRectGetWidth(layer.bounds) >= 12 && CGRectGetHeight(layer.bounds) >= 12;
+    if (!needsMask && (!capMask || (!previous && layer.mask != capMask))) return;
+    CGPoint origin = host == layer ? layer.bounds.origin : host.frame.origin;
+    CGRect visible = CGRectOffset(frame, -origin.x, -origin.y);
+    // A stable layout must not recreate paths or touch layer properties for
+    // presses, repeated panel layouts, or unchanged slider values.
+    NSNumber *lastRadius = objc_getAssociatedObject(capMask, &WTCapMaskRadiusKey);
+    NSValue *lastRect = objc_getAssociatedObject(capMask, &WTCapMaskRectKey);
+    if (needsMask && capMask && host.mask == capMask &&
+        (!previous || previous == host) && CGRectEqualToRect(capMask.frame, host.bounds) &&
+        capMask.path && lastRect && CGRectEqualToRect(lastRect.CGRectValue, visible) &&
+        lastRadius && lastRadius.doubleValue == radius) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (previous && (!needsMask || previous != host)) {
+        if (previous.mask == capMask) previous.mask = nil;
+        objc_setAssociatedObject(layer, &WTNestedCapMaskHostKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!needsMask) {
+        if (capMask && layer.mask == capMask) layer.mask = nil;
+        [CATransaction commit];
+        return;
+    }
+    if (!capMask) {
+        capMask = [CAShapeLayer layer];
+        capMask.fillColor = UIColor.blackColor.CGColor;
+        objc_setAssociatedObject(layer, &WTMaskKey, capMask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (host != layer) objc_setAssociatedObject(layer, &WTNestedCapMaskHostKey, host, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // The mask's path is local. For a native mask the offset is from its
+    // frame in the background layer; the background bounds need not start at zero.
+    capMask.frame = host.bounds;
+    capMask.path = [UIBezierPath bezierPathWithRoundedRect:visible cornerRadius:radius].CGPath;
+    objc_setAssociatedObject(capMask, &WTCapMaskRadiusKey, @(radius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(capMask, &WTCapMaskRectKey, [NSValue valueWithCGRect:visible], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (host.mask != capMask) host.mask = capMask;
+    [CATransaction commit];
+}
+
+// Restore only properties still owned by us before the original native layout.
+// An application-owned transform or independently changed position is never
+// overwritten. No UIView frame, bounds, hit-test map or userInteraction flag
+// is changed; the sole expanded object is the background's CALayer.
+static void WTRestoreCapExpansion(CALayer *layer) {
+    WTKeyCapGeometry *geometry = objc_getAssociatedObject(layer, &WTCapGeometryKey);
+    if (!geometry.expanded) return;
+    BOOL restoreTransform = CATransform3DEqualToTransform(layer.transform, geometry.appliedTransform);
+    BOOL restorePosition = CGPointEqualToPoint(layer.position, geometry.appliedPosition);
+    if (restoreTransform || restorePosition) {
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        if (restoreTransform) layer.transform = geometry.baseTransform;
+        if (restorePosition) layer.position = geometry.basePosition;
+        [CATransaction commit];
+    }
+    geometry.expanded = NO;
+}
+
+static void WTPrepareKeyCap(UIView *key, CALayer *layer) {
+    CGFloat gap = WTOn() ? [WTCurrent[WTGap] doubleValue] : 0;
+    CGFloat scale = WTOn() ? WTLayoutKeyCapScale(key, WTCurrent) : 100;
+    WTKeyCapGeometry *geometry = objc_getAssociatedObject(layer, &WTCapGeometryKey);
+    CAShapeLayer *crop = objc_getAssociatedObject(layer, &WTMaskKey);
+    if (!gap && scale == 100) {
+        // Theme off / follow original: release only our rendering state.
+        if (geometry) WTRestoreCapExpansion(layer);
+        if (crop) WTApplyKeyCapMask(layer, layer.bounds, layer.cornerRadius);
+        if (geometry) objc_setAssociatedObject(layer, &WTCapGeometryKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(key, &WTCapKeyGeometryKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    BOOL ordinaryMask = WTKeyCapMaskHost(layer, crop) && CGRectGetWidth(layer.bounds) >= 12 && CGRectGetHeight(layer.bounds) >= 12;
+    CGRect cell = scale > 100 ? WTLayoutKeyCapCell(key) : CGRectZero;
+    if (geometry && geometry.gap == gap && geometry.percent == scale && geometry.ordinaryMask == ordinaryMask &&
+        geometry.container == layer.superlayer && CGPointEqualToPoint(geometry.anchor, layer.anchorPoint) &&
+        CGRectEqualToRect(geometry.bounds, layer.bounds) && CGRectEqualToRect(geometry.cell, cell) &&
+        CATransform3DEqualToTransform(geometry.baseTransform, layer.transform) &&
+        CGPointEqualToPoint(geometry.basePosition, layer.position)) {
+        BOOL expand = !CATransform3DEqualToTransform(geometry.baseTransform, geometry.appliedTransform);
+        if (expand) {
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            layer.transform = geometry.appliedTransform; layer.position = geometry.appliedPosition;
+            [CATransaction commit];
+        }
+        geometry.expanded = expand;
+        CGRect cached = geometry.renderedRect;
+        CGFloat radius = MAX(0, MIN(layer.cornerRadius, MIN(CGRectGetWidth(cached), CGRectGetHeight(cached)) / 2));
+        WTApplyKeyCapMask(layer, cached, radius);
+        crop = objc_getAssociatedObject(layer, &WTMaskKey);
+        CALayer *host = WTKeyCapMaskHost(layer, crop);
+        geometry.needsMask = crop && host.mask == crop;
+        geometry.maskHost = geometry.needsMask ? host : nil;
+        return;
+    }
+    if (!geometry) {
+        geometry = [WTKeyCapGeometry new];
+        objc_setAssociatedObject(layer, &WTCapGeometryKey, geometry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    objc_setAssociatedObject(key, &WTCapKeyGeometryKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    geometry.cell = cell; geometry.ordinaryMask = ordinaryMask;
+    geometry.bounds = layer.bounds;
+    geometry.container = layer.superlayer; geometry.anchor = layer.anchorPoint;
+    geometry.gap = gap; geometry.percent = scale;
+    geometry.baseTransform = layer.transform; geometry.basePosition = layer.position;
+    geometry.expanded = NO;
+    CGRect frame = WTKeyCapRect(layer.bounds, gap, ordinaryMask ? scale : 100);
+    CGRect native = [layer convertRect:layer.bounds toLayer:key.layer];
+    geometry.nativeRect = native;
+    if (ordinaryMask && scale > 100 && layer.superlayer == key.layer &&
+        CATransform3DIsIdentity(layer.transform) && !CGRectIsEmpty(native)) {
+        CGRect target = WTKeyCapRectInCell(native, gap, scale, cell);
+        CGFloat sx = MAX(1, CGRectGetWidth(target) / CGRectGetWidth(native));
+        CGFloat sy = MAX(1, CGRectGetHeight(target) / CGRectGetHeight(native));
+        if (sx > 1.00001 || sy > 1.00001) {
+            CGPoint anchor = layer.anchorPoint, base = geometry.basePosition;
+            CGPoint center = CGPointMake(base.x + (.5-anchor.x)*CGRectGetWidth(layer.bounds)*(1-sx),
+                                         base.y + (.5-anchor.y)*CGRectGetHeight(layer.bounds)*(1-sy));
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            layer.transform = CATransform3DMakeScale(sx, sy, 1);
+            layer.position = center;
+            [CATransaction commit];
+            geometry.expanded = YES;
+        }
+        // The enlarged native fill really extends into its allocated cell. Art
+        // and any added crop use the inverse-transformed local target, so they
+        // do not enlarge twice and cannot be clipped to the old fill rectangle.
+        frame = [layer convertRect:target fromLayer:key.layer];
+        frame = CGRectIntersection(frame, layer.bounds);
+        if (CGRectIsNull(frame)) frame = layer.bounds;
+    }
+    geometry.renderedRect = frame;
+    geometry.appliedTransform = layer.transform; geometry.appliedPosition = layer.position;
+    CGFloat radius = MAX(0, MIN(layer.cornerRadius, MIN(CGRectGetWidth(frame), CGRectGetHeight(frame)) / 2));
+    WTApplyKeyCapMask(layer, frame, radius);
+    crop = objc_getAssociatedObject(layer, &WTMaskKey);
+    CALayer *host = WTKeyCapMaskHost(layer, crop);
+    geometry.needsMask = crop && host.mask == crop;
+    geometry.maskHost = geometry.needsMask ? host : nil;
+}
+
+static void WTUpdateKeySurface(UIView *key, CALayer *layer) {
+    NSDictionary *spec = WTKeySurfaces && !WTReturnFill(key) ? WTKeyDetail(key, WTKeySurfaces) : nil;
+    CGRect frame = WTKeyCapLayerRect(key, layer, WTCurrent);
+    CGFloat radius = MAX(0, MIN(layer.cornerRadius, MIN(CGRectGetWidth(frame), CGRectGetHeight(frame)) / 2));
+    WTUpdateSkinSurface(layer, CGRectIsEmpty(frame) ? nil : spec, frame, radius, nil);
+    NSDictionary *material = WTKeyDetail(key, WTKeyMaterials);
+    NSDictionary *glass = WTOn() ? WTCurrent[WTSkinGlass] : nil;
+    NSInteger mode = glass.count && WTKeyName(key).length ? WTKeyGlassMode(glass, WTFunctionSlot(WTKeyColorSource(key))) : 0;
+    CGRect box = (mode || material) && !CGRectIsEmpty(frame) ? [layer convertRect:frame toLayer:key.layer] : CGRectZero;
+    CGFloat keyRadius = !CGRectIsEmpty(box) ? radius * MIN(CGRectGetWidth(box)/CGRectGetWidth(frame),
+        CGRectGetHeight(box)/CGRectGetHeight(frame)) : radius;
+    CALayer *effect = WTUpdateGlass(key, mode, box, keyRadius, layer);
+    WTUpdateSkinMaterial(key.layer, material, box, keyRadius, effect ?: layer);
+}
+
+static void (*WTOriginalHighlighted)(UIView *, SEL, BOOL);
+static void WTKeyHighlighted(UIView *key, SEL selector, BOOL highlighted) {
+    if (!WTLayoutEditing && WTUsesClickGroups() && highlighted) WTNoteClickKey(key, WTKeyName(key), YES);
+    WTOriginalHighlighted(key, selector, highlighted);
+    if (!highlighted && WTUsesClickGroups()) WTNoteClickKey(key, nil, NO);
+    if ((WTKeyMaterials || WTKeySurfaces) && !objc_getAssociatedObject(key, &WTCapLayoutActiveKey)) {
+        // A highlight can change the selected surface but not the native key
+        // geometry. Refresh its inert artwork immediately instead of forcing
+        // a second native layout on every key down/up when a skin has any art.
+        CALayer *background = WTObject(key, NSSelectorFromString(@"backgroundLayer"));
+        if ([background isKindOfClass:CALayer.class]) WTUpdateKeySurface(key, background);
+    }
+    if (WTKeyMotionStyle && !WTLayoutEditing)
+        WTKeyMotionHighlight(key, WTKeyMotionStyle, highlighted);
+}
+
+static void (*WTOriginalUpdateBackground)(id, SEL);
+static void WTUpdateKeyBackground(id key, SEL selector) {
+    WTOriginalUpdateBackground(key, selector);
+    // Also observe native background updates that bypass the highlight setter.
+    if (WTKeyMotionStyle && !WTLayoutEditing)
+        WTKeyMotionHighlight(key, WTKeyMotionStyle, WTHighlighted(key));
+    if (objc_getAssociatedObject(key, &WTCapLayoutActiveKey)) return;
+    if (!WTKeySurfaces && !WTKeyMaterials && !WTAnyCapResizing) return;
+    id layer = WTObject(key, NSSelectorFromString(@"backgroundLayer"));
+    if (![layer isKindOfClass:CALayer.class]) return;
+    // Usually a highlight only updates the native fill color. Do not compute
+    // cells, recreate shape paths or mutate transforms for either touch edge.
+    WTKeyCapGeometry *geometry = objc_getAssociatedObject(layer, &WTCapGeometryKey);
+    if (geometry && (!WTCapGeometryMatchesLayer(geometry, layer) ||
+        (geometry.needsMask && geometry.maskHost.mask != objc_getAssociatedObject(layer, &WTMaskKey))))
+        [key setNeedsLayout];
+    if (WTKeySurfaces || WTKeyMaterials) WTUpdateKeySurface(key, layer);
+}
+
 static void WTKeyLayout(id key, SEL selector) {
+    BOOL capLayout = WTAnyCapResizing || objc_getAssociatedObject(key, &WTCapKeyGeometryKey) != nil;
+    if (capLayout) {
+        if (objc_getAssociatedObject(key, &WTCapLayoutActiveKey)) { WTOriginalKeyLayout(key, selector); return; }
+        id before = WTObject(key, NSSelectorFromString(@"backgroundLayer"));
+        if ([before isKindOfClass:CALayer.class]) WTRestoreCapExpansion(before);
+        objc_setAssociatedObject(key, &WTCapLayoutActiveKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     WTOriginalKeyLayout(key, selector);
+    if (capLayout) objc_setAssociatedObject(key, &WTCapLayoutActiveKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     WTStyleKeyLabels(key);
     if (WTReturnKeyClass && [key isKindOfClass:WTReturnKeyClass]) WTUpdateReturnIcon(key);
     WTLayoutSpace(key);
     id candidate = WTObject(key, NSSelectorFromString(@"backgroundLayer"));
-    if (![candidate isKindOfClass:CALayer.class]) return;
+    if (![candidate isKindOfClass:CALayer.class]) {
+        WTUpdateGlass(key, 0, CGRectZero, 0, nil);
+        WTUpdateSkinMaterial([(UIView *)key layer], nil, CGRectZero, 0, nil);
+        WTDecorateLayoutKey(key);
+        return;
+    }
     CALayer *layer = candidate;
     NSNumber *nativeRadius = objc_getAssociatedObject(layer, &WTNativeRadiusKey);
     if (WTOn()) {
         if (!nativeRadius) objc_setAssociatedObject(layer, &WTNativeRadiusKey, @(layer.cornerRadius),
                                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        layer.cornerRadius = [WTCurrent[WTRadius] doubleValue];
+        layer.cornerRadius = [(WTLayoutKeyRadius(key) ?: WTCurrent[WTRadius]) doubleValue];
     } else if (nativeRadius) {
         layer.cornerRadius = nativeRadius.doubleValue;
         objc_setAssociatedObject(layer, &WTNativeRadiusKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    CAShapeLayer *mask = objc_getAssociatedObject(layer, &WTMaskKey);
-    CGFloat gap = WTOn() ? [WTCurrent[WTGap] doubleValue] : 0;
-    if (gap == 0) {
-        if (mask && layer.mask == mask) layer.mask = nil;
-        WTDecorateLayoutKey(key);
-        return;
-    }
-    if ((layer.mask && layer.mask != mask) || CGRectGetWidth(layer.bounds) < 12 ||
-        CGRectGetHeight(layer.bounds) < 12) {
-        WTDecorateLayoutKey(key);
-        return;
-    }
-    if (!mask) {
-        mask = [CAShapeLayer layer];
-        objc_setAssociatedObject(layer, &WTMaskKey, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    CGRect visible = CGRectInset((CGRect){CGPointZero, layer.bounds.size}, gap, gap);
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    mask.frame = layer.bounds;
-    mask.path = [UIBezierPath bezierPathWithRoundedRect:visible
-                           cornerRadius:[WTCurrent[WTRadius] doubleValue]].CGPath;
-    layer.mask = mask;
-    [CATransaction commit];
+    if (capLayout) WTPrepareKeyCap(key, layer);
+    WTUpdateKeySurface(key, layer);
     WTDecorateLayoutKey(key);
 }
 
@@ -638,6 +968,10 @@ static UIImage *WTTintedLogo(UIImage *source, UIColor *tint, BOOL dark) {
     return image;
 }
 
+static NSDictionary *WTRegion(NSString *name) {
+    return WTOn() ? WTCurrent[WTSkinRegions][name] : nil;
+}
+
 static UIImage *WTToolbarReplacement(UIButton *control, NSString *slot, UIImage *base, UIControlState state) {
     if (!WTOn() || !base) return nil;
     if (WTIsLogoSlot(slot) && WTLogoUsesCaption(control)) return WTInvisibleToolbarImage();
@@ -651,6 +985,8 @@ static UIImage *WTToolbarReplacement(UIButton *control, NSString *slot, UIImage 
         if ([WTCurrent[WTIconAssets][@"brand"][@"hidden"] boolValue]) custom = nil;
         tint = WTElementColor(WTCurrent, WTDark(control), slot, @"tint");
     }
+    if ([slot hasPrefix:@"toolbar."] || [slot isEqual:@"voice"] || [slot isEqual:@"clipboard"] || [slot isEqual:@"brand"])
+        tint = WTRegionColor(WTRegion(@"toolbar"), WTDark(control), @"Ink") ?: tint;
     if (!custom && !size && !tint) return nil;
 
     NSCache<NSArray *, UIImage *> *cache = WTKeyboardRenderedIcons();
@@ -661,7 +997,9 @@ static UIImage *WTToolbarReplacement(UIButton *control, NSString *slot, UIImage 
     NSArray *key = @[slot, custom ?: base, dimensions, tint ?: NSNull.null, @(WTDark(control)), @(custom != nil)];
     UIImage *image = [cache objectForKey:key];
     if (!image) {
-        UIImage *source = tint && !custom ? WTTintedLogo(base, tint, WTDark(control)) : custom ?: base;
+        UIImage *source = custom ?: base;
+        if (tint && !custom) source = WTIsLogoSlot(slot) ? WTTintedLogo(base, tint, WTDark(control)) :
+            [base imageWithTintColor:tint renderingMode:UIImageRenderingModeAlwaysOriginal];
         image = tint && !custom && !size ? source : WTFitIcon(source, canvas, size ? 1 : 0.81, limit);
         if (tint && custom) image = [image imageWithTintColor:tint renderingMode:UIImageRenderingModeAlwaysOriginal];
         else if (!custom && !tint) image = [image imageWithRenderingMode:base.renderingMode];
@@ -671,6 +1009,14 @@ static UIImage *WTToolbarReplacement(UIButton *control, NSString *slot, UIImage 
 }
 
 void WTPurgeKeyboardThemeCaches(void) {
+    if (NSThread.isMainThread) {
+        WTStopAllKeyMotion();
+        WTAmbientSession = NO;
+        WTStopAmbient(WTInputRoot.layer);
+        WTTrimHiddenIdleRow(WTInputRoot);
+    }
+    WTPurgeSkinImages();
+    WTTrimPreviewCatalogCache();
     [WTRenderedIconCache removeAllObjects];
     WTPurgeAssetCaches();
 }
@@ -856,9 +1202,9 @@ static void WTToolLayout(UIView *view, SEL selector) {
     WTStyleLaidOutToolbarButton((UIButton *)view);
 }
 
-static CGFloat WTNextLogoControlX(UIView *view, UIView *host, UIButton *logo, CGRect anchor, CGFloat right) {
+static CGFloat WTNextLogoControlX(UIView *view, UIView *host, UIButton *logo, UIView *idleRow, CGRect anchor, CGFloat right) {
     for (UIView *child in view.subviews) {
-        if (child == logo || child.hidden || child.alpha < 0.01 || !child.userInteractionEnabled) continue;
+        if (child == logo || child == idleRow || child.hidden || child.alpha < 0.01 || !child.userInteractionEnabled) continue;
         if ([child isKindOfClass:UIControl.class]) {
             CGRect rect = [host convertRect:child.bounds fromView:child];
             CGFloat x = CGRectGetMinX(rect);
@@ -866,7 +1212,7 @@ static CGFloat WTNextLogoControlX(UIView *view, UIView *host, UIButton *logo, CG
             if (CGRectGetWidth(rect) >= 10 && x > CGRectGetMaxX(anchor) - 2 &&
                 centerOffset <= CGRectGetHeight(anchor) * 0.5) right = MIN(right, x - 5);
         } else if (child.subviews.count) {
-            right = WTNextLogoControlX(child, host, logo, anchor, right);
+            right = WTNextLogoControlX(child, host, logo, idleRow, anchor, right);
         }
     }
     return right;
@@ -1009,7 +1355,7 @@ static void WTRemoveLogoCaption(UIButton *button) {
     WTSetLogoHighlightHidden(button, WTHideToolbarBackground());
 }
 
-static UIView *WTLogoAncestor(UIButton *button, NSString *name) {
+static UIView *WTLogoAncestor(UIView *button, NSString *name) {
     Class type = NSClassFromString(name);
     for (UIView *ancestor = button.superview; ancestor; ancestor = ancestor.superview)
         if ([ancestor isKindOfClass:type]) return ancestor;
@@ -1035,8 +1381,36 @@ static void WTLogoSetHidden(UIButton *button, SEL selector, BOOL hidden) {
     if (WTIsLogoSlot(WTToolbarSlot(button))) WTUpdateLogoVisibility(button);
 }
 
+// Keep the last native alpha even when wxkb animates a suppressed item.
+static char WTRegionAlphaKey, WTRegionPlateKey;
+static void (*WTOriginalBarAlpha)(UIView *, SEL, CGFloat);
+static void (*WTOriginalBarLayout)(UIView *, SEL);
+
+static CGFloat WTRegionAlpha(UIView *view, CGFloat requested) {
+    if (!objc_getAssociatedObject(view, &WTRegionAlphaKey)) return requested;
+    objc_setAssociatedObject(view, &WTRegionAlphaKey, @(requested), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return 0;
+}
+
+static void WTBarAlpha(UIView *bar, SEL selector, CGFloat alpha) {
+    WTOriginalBarAlpha(bar, selector, WTRegionAlpha(bar, alpha));
+}
+
+static void WTRegionSuppress(UIView *view, BOOL suppress, BOOL logo) {
+    NSNumber *old = objc_getAssociatedObject(view, &WTRegionAlphaKey);
+    if (suppress == (old != nil)) {
+        if (suppress && view.alpha != 0) view.alpha = 0;
+        return;
+    }
+    objc_setAssociatedObject(view, &WTRegionAlphaKey, suppress ? @(view.alpha) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CGFloat alpha = suppress ? 0 : old.doubleValue;
+    if (logo && WTOriginalLogoAlpha) WTOriginalLogoAlpha((UIButton *)view, @selector(setAlpha:), alpha);
+    else if (!logo && WTOriginalBarAlpha) WTOriginalBarAlpha(view, @selector(setAlpha:), alpha);
+    else view.alpha = alpha;
+}
+
 static void WTLogoSetAlpha(UIButton *button, SEL selector, CGFloat alpha) {
-    WTOriginalLogoAlpha(button, selector, alpha);
+    WTOriginalLogoAlpha(button, selector, WTRegionAlpha(button, alpha));
     if (WTIsLogoSlot(WTToolbarSlot(button))) WTUpdateLogoVisibility(button);
 }
 
@@ -1093,7 +1467,7 @@ static void WTUpdateLogoCaption(UIButton *button, NSString *slot) {
     CGRect anchor = [host convertRect:button.bounds fromView:button];
     CGFloat height = CGRectGetHeight(anchor);
     if (CGRectIsEmpty(anchor) || height < 12) return;
-    CGFloat right = WTNextLogoControlX(main ?: host, host, button, anchor, CGRectGetMaxX(host.bounds) - 5);
+    CGFloat right = WTNextLogoControlX(main ?: host, host, button, objc_getAssociatedObject(main, &WTIdleRowKey), anchor, CGRectGetMaxX(host.bounds) - 5);
     CGFloat size = MIN(WTCaptionMetric(@"brand", @"textSize", 12), height / 1.2);
     UIFont *font = [UIFont systemFontOfSize:size weight:UIFontWeightMedium];
     if (caption.length) font = WTThemeCaptionFont(WTCurrent, WTLogoKey, font);
@@ -1120,10 +1494,14 @@ static void WTUpdateLogoCaption(UIButton *button, NSString *slot) {
     overlay = WTCaptionOverlay(button, &WTLogoOverlayKey);
     WTAttachLogoCaption(overlay, host, button, main);
     CGRect frame = CGRectMake(x + 4, CGRectGetMinY(anchor) + y, width - 8, height);
-    if (!CGRectEqualToRect(overlay.frame, frame)) overlay.frame = frame;
+    if (!CGRectEqualToRect(overlay.frame, frame)) {
+        overlay.frame = frame;
+        if (objc_getAssociatedObject(main, &WTIdleRowKey)) [main setNeedsLayout];
+    }
     BOOL dark = WTDark(button);
     UIColor *textColor = WTElementColor(WTCurrent, dark, @"brand", @"textTint") ?: WTTintForView(button) ?: UIColor.labelColor;
-    UIColor *iconColor = WTElementColor(WTCurrent, dark, @"brand", @"tint");
+    UIColor *iconColor = (controlCenter ? nil : WTRegionColor(WTRegion(@"toolbar"), dark, @"Ink")) ?:
+        WTElementColor(WTCurrent, dark, @"brand", @"tint");
     if (glyph && iconColor && (glyph != WTThemeImage(WTCurrent, @"brand") ||
                               [WTCurrent[WTIconAssets][@"brand"][@"hidden"] boolValue])) {
         glyph = WTTintedLogo(glyph, iconColor, dark);
@@ -1150,6 +1528,10 @@ static void WTLayoutLogo(UIButton *button, NSString *slot) {
 
 static void WTBottomPanelAnimating(UIView *view, SEL selector, BOOL animating) {
     WTOriginalBottomPanelAnimating(view, selector, animating);
+    if (view == WTInputRoot && [WTRegion(@"toolbar")[@"idle"] boolValue]) {
+        if (animating) WTIdleRemoveRow(view);
+        [view setNeedsLayout];
+    }
     if (!animating) [WTObject(view, NSSelectorFromString(@"logoButton")) setNeedsLayout];
 }
 
@@ -1169,6 +1551,16 @@ static void WTControlCenterLayout(UIView *view, SEL selector) {
 static BOOL WTSameToolbarImage(UIImage *first, UIImage *second) {
     return first == second || (first.CGImage && first.CGImage == second.CGImage &&
                                first.scale == second.scale && first.imageOrientation == second.imageOrientation);
+}
+
+static void WTApplyLogoSuppression(UIButton *control, UIView *input) {
+    BOOL candidateOnly = objc_getAssociatedObject(input, &WTIdleOwnsChromeKey) != nil;
+    BOOL hideByTheme = input && [WTRegion(@"toolbar")[@"logoHidden"] boolValue] && !control.selected &&
+        !WTKeyboardViewFlag(input, NSSelectorFromString(@"showingBottomPanel")) &&
+        !WTKeyboardViewFlag(input, NSSelectorFromString(@"animatingBottomPanel")) &&
+        !WTKeyboardViewFlag(input, NSSelectorFromString(@"showingCandidateExpandView"));
+    WTRegionSuppress(control, candidateOnly || hideByTheme, YES);
+    WTUpdateLogoVisibility(control); // The caption lives outside of WBTopBar.
 }
 
 static void WTToolbarButton(id view, NSString *slot) {
@@ -1193,7 +1585,12 @@ static void WTToolbarButton(id view, NSString *slot) {
 
     NSDictionary *originals = objc_getAssociatedObject(control, &WTToolbarOriginalImagesKey);
     NSDictionary *replacements = objc_getAssociatedObject(control, &WTToolbarReplacementsKey);
-    if (WTIsLogoSlot(slot)) WTLayoutLogo(control, slot);
+    if (WTIsLogoSlot(slot)) {
+        UIView *input = [slot isEqual:@"brand"] ? WTLogoAncestor(control, @"WBMainInputView") : nil;
+        WTApplyLogoSuppression(control, input);
+        WTLayoutLogo(control, slot);
+        WTUpdateLogoVisibility(control);
+    }
     const UIControlState states[] = { UIControlStateNormal, UIControlStateSelected,
                                     UIControlStateHighlighted, UIControlStateSelected | UIControlStateHighlighted };
     NSUInteger count = WTIsLogoSlot(slot) ? sizeof(states) / sizeof(states[0]) : 2;
@@ -1220,6 +1617,167 @@ static void WTToolbarButton(id view, NSString *slot) {
             WTApplyToolbarImage(control, @selector(setImage:forState:), base, state);
     }
     WTToolbarDisk(control, slot);
+}
+
+// Read-only, bounded observations for the app preview. Observe the real
+// managed Logo overlay (not the original button rectangle) and actual toolbar
+// image/plate/label. Do not inspect candidate words, pasteboard, or arbitrary UI.
+NSString *WTPreviewToolbarObservedSlot(UIButton *button) {
+    return [button isKindOfClass:UIButton.class] ? WTToolbarSlot(button) : nil;
+}
+static BOOL WTPreviewChromeVisibleView(UIView *view, UIView *outer) {
+    if (!view.window || view.window!=outer.window || CGRectIsEmpty(view.bounds) || ![view isDescendantOfView:outer]) return NO;
+    for (UIView *p=view;p && p!=outer;p=p.superview)
+        if (p.hidden || p.alpha<.05 || p.layer.hidden || p.layer.opacity<.05) return NO;
+    return YES;
+}
+static NSArray *WTPreviewChromeBox(CGRect rect, UIView *outer) {
+    rect=CGRectIntersection(outer.bounds,rect);
+    if (CGRectIsEmpty(rect) || CGRectIsEmpty(outer.bounds)) return nil;
+    CGRect n=WTLayoutNormalize(rect,outer.bounds);
+    CGFloat x=round(CGRectGetMinX(n)*10000)/10000,y=round(CGRectGetMinY(n)*10000)/10000;
+    CGFloat right=round(CGRectGetMaxX(n)*10000)/10000,bottom=round(CGRectGetMaxY(n)*10000)/10000;
+    return right>x && bottom>y ? WTKeyLayoutRectValues(CGRectMake(x,y,right-x,bottom-y)) : nil;
+}
+static NSArray *WTPreviewChromeRGBA(UIColor *color, UITraitCollection *trait) {
+    CGFloat r,g,b,a;
+    if (!color || ![[color resolvedColorWithTraitCollection:trait] getRed:&r green:&g blue:&b alpha:&a]) return nil;
+    return @[@(round(r*255)/255),@(round(g*255)/255),@(round(b*255)/255),@(round(a*255)/255)];
+}
+static NSArray<NSString *> *WTPreviewKnownToolbarAssets(NSString *slot) {
+    if ([slot isEqual:@"brand"]) return @[@"logo_white",@"logo_grey",@"logo_white_dark",@"logo_grey_dark"];
+    if ([slot isEqual:@"voice"]) return @[@"icon_bar_voice_24",@"control_center_voice",@"icon_keybar_voice_switch"];
+    if ([slot isEqual:@"clipboard"]) return @[@"icon_keybar_clipboard_24"];
+    return @[@"icon_keybar_setup",@"icon_toolbar_more",@"icon_toolbar_logo",@"icon_toolbar_emotion_24",
+        @"icon_keybar_option_sticker",@"icon_keybar_option_emoji",@"icon_toolbar_custom_sticker",
+        @"icon_toolbar_delete",@"icon_toolbar_font",@"icon_toolbar_return",@"icon_toolbar_close"];
+}
+static BOOL WTPreviewSmallStaticImage(UIImage *image) {
+    CGImageRef pixels=image.CGImage;
+    return pixels && CGImageGetWidth(pixels)>0 && CGImageGetHeight(pixels)>0 &&
+        CGImageGetWidth(pixels)<=192 && CGImageGetHeight(pixels)<=192;
+}
+// A real packed toolbar icon can be stored only if its source has exactly
+// matched one of the extension's whitelisted static images. No unknown image
+// (e.g. a clipboard thumbnail or personal sticker) is written to the catalog.
+static NSString *WTPreviewKnownToolbarAsset(UIImage *base, NSString *slot, UITraitCollection *trait) {
+    if (!WTPreviewSmallStaticImage(base)) return nil;
+    static char matchedKey;
+    NSDictionary *previous=objc_getAssociatedObject(base,&matchedKey);
+    if ([previous[@"slot"] isEqual:slot]) return [previous[@"asset"] length]?previous[@"asset"]:nil;
+    NSData *bytes=nil; NSString *match=nil;
+    for (NSString *name in WTPreviewKnownToolbarAssets(slot)) {
+        UIImage *stock=[UIImage imageNamed:name inBundle:NSBundle.mainBundle compatibleWithTraitCollection:trait];
+        if (!WTPreviewSmallStaticImage(stock) || !CGSizeEqualToSize(stock.size,base.size)) continue;
+        if (WTSameToolbarImage(base,stock)) { match=name; break; }
+        // Compare in memory only, once per native UIImage. Unknown bytes never escape.
+        if (!bytes) bytes=UIImagePNGRepresentation(base);
+        if (bytes.length<=16*1024 && [bytes isEqual:UIImagePNGRepresentation(stock)]) { match=name; break; }
+    }
+    objc_setAssociatedObject(base,&matchedKey,@{@"slot":slot,@"asset":match ?: @""},OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return match;
+}
+static NSData *WTPreviewMatchedToolbarPNG(UIImage *image, NSString *verifiedAsset) {
+    if (!verifiedAsset.length || !WTPreviewSmallStaticImage(image)) return nil;
+    static char rasterKey;
+    id cached=objc_getAssociatedObject(image,&rasterKey);
+    if (cached) return [cached isKindOfClass:NSData.class]?cached:nil;
+    NSData *data=UIImagePNGRepresentation(image);
+    if (!data.length || data.length>12*1024) data=nil;
+    objc_setAssociatedObject(image,&rasterKey,data ?: NSNull.null,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return data;
+}
+static CGRect WTPreviewActualImageRect(UIImageView *view) {
+    CGRect b=view.bounds; CGSize s=view.image.size;
+    if (CGRectIsEmpty(b) || s.width<=0 || s.height<=0) return CGRectZero;
+    if (view.contentMode==UIViewContentModeScaleAspectFit || view.contentMode==UIViewContentModeCenter) {
+        CGFloat scale=view.contentMode==UIViewContentModeCenter ? 1 : MIN(b.size.width/s.width,b.size.height/s.height);
+        CGSize d=CGSizeMake(s.width*scale,s.height*scale);
+        // The toolbar uses aspect-fit or center, never enlarge a clipped glyph.
+        if (d.width>b.size.width+.01 || d.height>b.size.height+.01) return b;
+        return CGRectMake(CGRectGetMidX(b)-d.width/2,CGRectGetMidY(b)-d.height/2,d.width,d.height);
+    }
+    return b;
+}
+NSDictionary *WTPreviewToolbarObservedAppearance(UIButton *button, NSString *slot, UIView *outer) {
+    if (![button isKindOfClass:UIButton.class] || !NSThread.isMainThread ||
+        !WTPreviewChromeVisibleView(button,outer) || button.highlighted || button.selected) return nil;
+    BOOL logo=[slot isEqual:@"brand"], dark=WTDark(button);
+    UIView *overlay=logo ? objc_getAssociatedObject(button,&WTLogoOverlayKey) : nil;
+    BOOL managed=WTPreviewChromeVisibleView(overlay,outer);
+    UIImageView *icon=managed ? (id)[overlay viewWithTag:1] :
+        button.currentImage ? button.imageView : nil;
+    UILabel *caption=managed ? (id)[overlay viewWithTag:2] : nil;
+    UIView *owner=managed?overlay:button;
+    NSMutableDictionary *item=[@{@"version":@2,@"dark":@(dark),
+        @"signature":WTPreviewToolbarSignature(WTCurrent ?: @{},slot,dark),
+        @"managedLogo":@(managed),@"iconVisible":@NO,@"captionVisible":@NO,@"plateVisible":@NO} mutableCopy];
+    NSArray *overlayFrame=managed ? WTPreviewChromeBox([overlay convertRect:overlay.bounds toView:outer],outer) : nil;
+    if (overlayFrame) item[@"overlayFrame"]=overlayFrame;
+    if ([icon isKindOfClass:UIImageView.class] && icon.image && WTPreviewChromeVisibleView(icon,outer)) {
+        NSArray *frame=WTPreviewChromeBox([icon convertRect:WTPreviewActualImageRect(icon) toView:outer],outer);
+        if (frame) {
+            item[@"iconVisible"]=@YES; item[@"iconFrame"]=frame;
+            // User-selected icon remains in the existing skin asset store; don't duplicate its image.
+            UIImage *custom=WTOn()?WTThemeImage(WTCurrent,slot):nil;
+            if (logo && ([WTCurrent[WTIconAssets][@"brand"][@"hidden"] boolValue] || WTLogoMode()==1)) custom=nil;
+            item[@"customIcon"]=@(custom!=nil);
+            UIImage *base=objc_getAssociatedObject(button,&WTToolbarOriginalImagesKey)[@(UIControlStateNormal)] ?:
+                (logo?objc_getAssociatedObject(button,&WTNativeLogoImageKey):nil) ?: [button imageForState:UIControlStateNormal];
+            NSString *name=WTPreviewKnownToolbarAsset(base,slot,button.traitCollection);
+            if (name) {
+                item[@"nativeAsset"]=name;
+                if (!custom) {
+                    UIImage *replacement=objc_getAssociatedObject(button,&WTToolbarReplacementsKey)[@(UIControlStateNormal)];
+                    BOOL known=WTSameToolbarImage(icon.image,base);
+                    if (!known && replacement && WTSameToolbarImage(icon.image,replacement)) {
+                        // Revalidate with current native-only style; a prior
+                        // custom image can linger during a settings transition.
+                        UIImage *expected=WTToolbarReplacement(button,slot,base,UIControlStateNormal);
+                        known=WTSameToolbarImage(icon.image,expected);
+                    }
+                    // A managed native Logo is tinted by our known two-tone function.
+                    if (!known && logo && managed) {
+                        UIColor *ink=WTRegionColor(WTRegion(@"toolbar"),dark,@"Ink") ?: WTElementColor(WTCurrent,dark,@"brand",@"tint");
+                        if (ink) known=WTSameToolbarImage(icon.image,WTTintedLogo(base,ink,dark));
+                    }
+                    // A verified base does not authorize saving an unrelated current image.
+                    NSData *raster=known?WTPreviewMatchedToolbarPNG(icon.image,name):nil;
+                    if (raster) item[@"staticIconPNG"]=raster;
+                }
+            }
+            BOOL templated=icon.image.renderingMode==UIImageRenderingModeAlwaysTemplate;
+            item[@"template"]=@(templated);
+            NSArray *tint=WTPreviewChromeRGBA(icon.tintColor,icon.traitCollection);
+            if (tint) item[@"iconTint"]=tint;
+        }
+    }
+    // Only the plugin's configured Logo caption: never record label text or
+    // inspect any other native toolbar text. The app already owns this setting.
+    NSString *configured=WTOn()?WTCurrent[WTLogoKey][@"text"]:nil;
+    if (logo && [caption isKindOfClass:UILabel.class] && WTValidCaption(configured) &&
+        [caption.text isEqual:configured] && WTPreviewChromeVisibleView(caption,outer)) {
+        NSArray *frame=WTPreviewChromeBox([caption convertRect:caption.bounds toView:outer],outer);
+        if (frame) {
+            item[@"captionVisible"]=@YES; item[@"captionFrame"]=frame;
+            if (caption.font.fontName.length) item[@"fontName"]=caption.font.fontName;
+            item[@"fontSize"]=@(round(caption.font.pointSize*100)/100);
+            NSArray *color=WTPreviewChromeRGBA(caption.textColor,caption.traitCollection);
+            if (color) item[@"captionColor"]=color;
+        }
+    }
+    CALayer *plate=objc_getAssociatedObject(owner,&WTToolbarDiskKey);
+    if (!plate && !managed) plate=button.layer;
+    if (plate && !plate.hidden && plate.opacity>.01 && plate.backgroundColor && CGColorGetAlpha(plate.backgroundColor)>.01) {
+        NSArray *frame=WTPreviewChromeBox([plate convertRect:plate.bounds toLayer:outer.layer],outer);
+        if (frame) {
+            item[@"plateVisible"]=@YES; item[@"plateFrame"]=frame;
+            item[@"plateRadius"]=@(round(plate.cornerRadius*100)/100);
+            NSArray *color=WTPreviewChromeRGBA([UIColor colorWithCGColor:plate.backgroundColor],owner.traitCollection);
+            if (color) item[@"plateColor"]=color;
+        }
+    }
+    return [item copy];
 }
 
 static UIButton *WTLogoFactory(id factory, SEL selector) {
@@ -1254,9 +1812,42 @@ static void WTToolbarAppearance(id bar, SEL selector) {
         for (id control in items) WTToolbarButton(control, nil);
 }
 
+
+static void WTBarLayout(UIView *bar, SEL selector) {
+    WTOriginalBarLayout(bar, selector);
+    // WBTopBar also hosts candidates. Never suppress it or resize its children.
+    NSDictionary *spec = WTRegion(@"toolbar");
+    UIView *owner = spec.count ? WTLogoAncestor(bar, @"WBMainInputView") : nil;
+    if (!owner) spec = nil;
+    BOOL hidden = [spec[@"hidden"] boolValue] ||
+        (objc_getAssociatedObject(owner, &WTIdleOwnsChromeKey) != nil);
+    WTRegionSuppress(bar, hidden, NO);
+    UIColor *fill = nil;
+    if (!hidden && !WTHideToolbarBackground() && spec.count) {
+        fill = WTRegionColor(spec, WTDark(bar), @"Fill");
+        if (!fill && (spec[@"height"] || spec[@"radius"] || spec[@"inset"]))
+            fill = [UIColor.tertiarySystemFillColor resolvedColorWithTraitCollection:bar.traitCollection];
+    }
+    WTRoundedBackdrop(bar, &WTRegionPlateKey, fill, WTRegionRect(bar.bounds, spec, NO), [(spec[@"radius"] ?: @14) doubleValue]);
+}
+
 static void WTUpdatePanelColor(UIView *view) {
     UIColor *background = WTOn() ? WTThemeColor(WTCurrent, WTDark(view), @"background") : nil;
-    WTRoundedBackdrop(view, &WTPanelColorLayerKey, background, view.bounds, 24);
+    NSDictionary *surface = WTOn() ? WTCurrent[WTSkinSurfaces][WTDark(view) ? @"dark.background" : @"light.background"] : nil;
+    NSDictionary *spec = WTRegion(@"panel");
+    CGRect frame = WTRegionRect(view.bounds, spec, YES);
+    CGFloat radius = [(spec[@"radius"] ?: @24) doubleValue];
+    if ((surface || spec.count) && !background) background = UIColor.clearColor;
+    WTRoundedBackdrop(view, &WTPanelColorLayerKey, background, frame, radius);
+    CALayer *layer = objc_getAssociatedObject(view, &WTPanelColorLayerKey);
+    WTUpdateSkinSurface(layer, surface, layer.bounds, layer.cornerRadius, nil);
+    CALayer *effect = WTUpdateGlass(view, WTOn() ? [WTCurrent[WTSkinGlass][@"panel"] integerValue] : 0, frame, radius, layer);
+    NSDictionary *material = WTOn() ? WTCurrent[WTSkinMaterials][WTDark(view) ? @"dark.background" : @"light.background"] : nil;
+    WTUpdateSkinMaterial(view.layer, material, frame, radius, effect ?: layer);
+    NSDictionary *ambient = WTAmbientSession && !WTLayoutEditing && WTOn() && view.window && view == WTInputRoot ?
+        WTCurrent[WTSkinAmbient][WTDark(view) ? @"dark" : @"light"] : nil;
+    WTUpdateAmbient(view.layer, ambient, frame, radius, effect ?: layer);
+    WTRegionBorder(view.layer, spec, WTDark(view), frame, radius, effect ?: layer);
 }
 
 static BOOL WTKeyboardViewFlag(id view, SEL selector) {
@@ -1267,6 +1858,690 @@ static BOOL WTKeyboardViewFlag(id view, SEL selector) {
     return (type[0] == 'B' || type[0] == 'c') && ((BOOL (*)(id, SEL))objc_msgSend)(view, selector);
 }
 
+static void (*WTOriginalDocumentChange)(id, SEL);
+static void (*WTOriginalTextChange)(id, SEL, id);
+static BOOL WTReadReturnState(void) {
+    // Inspect only UIKeyInput.hasText. Never retrieve or persist document contents.
+    BOOL present = NO;
+    if (WTOn() && [WTCurrent[WTSkinRegions][@"return"][@"enabled"] boolValue] &&
+        [WTKeyboardController isKindOfClass:UIInputViewController.class]) {
+        id<UITextDocumentProxy> proxy = ((UIInputViewController *)WTKeyboardController).textDocumentProxy;
+        present = proxy.hasText;
+    }
+    BOOL changed = WTDocumentHasText != present;
+    WTDocumentHasText = present;
+    return changed;
+}
+
+static void WTRefreshReturnKeys(UIView *view) {
+    if ([view isKindOfClass:WTReturnKeyClass] ||
+        ([view isKindOfClass:WTKeyboardKeyClass] && [WTFunctionSlot(view) isEqual:@"return"])) {
+        SEL update = NSSelectorFromString(@"setNeedsUpdateBackgroundColor");
+        if ([view respondsToSelector:update]) ((void (*)(id, SEL))objc_msgSend)(view, update);
+        SEL tint = NSSelectorFromString(@"updateTintColor");
+        if ([view respondsToSelector:tint]) ((void (*)(id, SEL))objc_msgSend)(view, tint);
+        [view setNeedsLayout];
+        return;
+    }
+    for (UIView *child in view.subviews) WTRefreshReturnKeys(child);
+}
+
+static void WTCheckReturnState(void) {
+    if (WTReadReturnState() && WTInputRoot) {
+        if ([WTRegion(@"return")[@"enabled"] boolValue]) WTRefreshReturnKeys(WTInputRoot);
+    }
+}
+
+static void WTDocumentChange(id input, SEL selector) {
+    WTOriginalDocumentChange(input, selector);
+    WTCheckReturnState();
+}
+
+static void WTTextChange(id controller, SEL selector, id document) {
+    WTOriginalTextChange(controller, selector, document);
+    WTCheckReturnState();
+}
+
+static char WTPendingStyleKey, WTCompactKey;
+static Class WTPendingClass;
+static void (*WTOriginalPendingLayout)(UIView *, SEL);
+static void (*WTOriginalPendingUpdate)(UIView *, SEL, id);
+static void (*WTOriginalTopLayout)(UIView *, SEL);
+
+static void WTStylePending(UIView *view) {
+    UILabel *label = WTObject(view, NSSelectorFromString(@"label"));
+    if (![label isKindOfClass:UILabel.class]) return;
+    NSArray *previous = objc_getAssociatedObject(label, &WTPendingStyleKey);
+    NSAttributedString *current = label.attributedText;
+    BOOL ours = previous && [current isEqualToAttributedString:previous[1]];
+    NSAttributedString *original = ours ? previous[0] : current;
+    id model = WTObject(view, NSSelectorFromString(@"pendingInput"));
+    SEL rangeSEL = NSSelectorFromString(@"greenRange");
+    Method method = model ? class_getInstanceMethod(object_getClass(model), rangeSEL) : NULL;
+    NSRange range = NSMakeRange(NSNotFound, 0);
+    if (WTOn() && original.length && method && !strcmp(method_getTypeEncoding(method), "{_NSRange=QQ}16@0:8"))
+        range = ((NSRange (*)(id, SEL))objc_msgSend)(model, rangeSEL);
+    // Style a display copy only. Keep the IME string, composition indices and selection unchanged.
+    if (!range.length || range.location != 0 || range.length >= original.length) {
+        if (ours) label.attributedText = original;
+        if (previous) objc_setAssociatedObject(label, &WTPendingStyleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    NSDictionary *spec = WTRegion(@"candidate");
+    BOOL dark = WTDark(view);
+    UIColor *ink = WTRegionColor(spec, dark, @"Ink") ?: WTElementColor(WTCurrent, dark, @"candidateBar", @"tint") ?:
+        (dark ? UIColor.whiteColor : UIColor.blackColor);
+    UIColor *selected = WTRegionColor(spec, dark, @"Selected") ?: ink;
+    UIColor *pending = WTRegionColor(spec, dark, @"Pending") ?: ink;
+    NSNumber *gap = spec[@"spacing"] ?: @3;
+    NSArray *stamp = @[@(range.length), selected, pending, gap];
+    if (ours && [previous[2] isEqual:stamp]) return;
+    NSMutableAttributedString *styled = [original mutableCopy];
+    [styled addAttribute:NSForegroundColorAttributeName value:selected range:range];
+    [styled addAttribute:NSForegroundColorAttributeName value:pending range:NSMakeRange(range.length, original.length-range.length)];
+    NSRange last = [original.string rangeOfComposedCharacterSequenceAtIndex:range.length-1];
+    if (NSMaxRange(last) == range.length) [styled addAttribute:NSKernAttributeName value:gap range:last];
+    label.attributedText = styled;
+    objc_setAssociatedObject(label, &WTPendingStyleKey, @[original, [styled copy], stamp], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void WTPendingLayout(UIView *view, SEL selector) {
+    WTOriginalPendingLayout(view, selector);
+    WTStylePending(view);
+}
+
+static void WTPendingUpdate(UIView *view, SEL selector, id value) {
+    WTOriginalPendingUpdate(view, selector, value);
+    WTStylePending(view);
+    NSDictionary *toolbar = WTRegion(@"toolbar");
+    if ([toolbar[@"idle"] boolValue]) WTIdleNativeChanged(WTObject(WTInputRoot, NSSelectorFromString(@"topBar")));
+    if (!WTTopGapHasConfiguredCap() && [toolbar[@"compact"] doubleValue] > 0 &&
+        [toolbar[@"hidden"] boolValue] && [toolbar[@"logoHidden"] boolValue]) [WTInputRoot setNeedsLayout];
+}
+
+// These selectors belong to the WeType view hosting, not UIKit's document proxy.
+// hasText does not include uncommitted pinyin. Do not inspect or log document contents.
+static id WTIdleHost(UIView *bar) {
+    if (!bar) return nil;
+    SEL hosting = NSSelectorFromString(@"hosting");
+    id host = WTObject(WTObject(bar, NSSelectorFromString(@"context")), hosting);
+    return host ?: WTObject(WTObject(WTKeyboardController, NSSelectorFromString(@"inputViewContext")), hosting);
+}
+
+static NSInteger WTIdlePanel(id host) {
+    SEL sel = NSSelectorFromString(@"currentPanelType");
+    Method m = class_getInstanceMethod(object_getClass(host), sel);
+    return m && !strcmp(method_getTypeEncoding(m), "q16@0:8") ?
+        ((NSInteger (*)(id,SEL))objc_msgSend)(host,sel) : NSNotFound;
+}
+
+static BOOL WTIdleHasWords(id owner, NSString *getter) {
+    id words = WTObject(owner, NSSelectorFromString(getter));
+    return [words respondsToSelector:@selector(count)] && [words count] != 0;
+}
+
+static BOOL WTIdleHeaderAvailable(UIView *input, UIView *bar) {
+    if (![bar isKindOfClass:UIView.class] || !bar.window || bar.hidden || bar.alpha < .05 || WTLayoutEditing ||
+        WTKeyboardViewFlag(input, NSSelectorFromString(@"showingBottomPanel")) ||
+        WTKeyboardViewFlag(input, NSSelectorFromString(@"animatingBottomPanel")) ||
+        WTKeyboardViewFlag(input, NSSelectorFromString(@"showingCandidateExpandView"))) return NO;
+    UIView *tips = WTObject(bar, NSSelectorFromString(@"tipsButton"));
+    return !WTKeyboardViewFlag(bar, NSSelectorFromString(@"hasOverlayLogoContent")) &&
+        !WTKeyboardViewFlag(bar, NSSelectorFromString(@"isCorrectionNoticeViewVisible")) &&
+        !([tips isKindOfClass:UIView.class] && tips.window && !tips.hidden && tips.alpha > .05 &&
+          WTKeyboardViewFlag(bar, NSSelectorFromString(@"hasTips")));
+}
+
+// Called only after the native header/notice/panel availability checks above.
+static BOOL WTHeaderIsFree(UIView *input, UIView *bar, id host) {
+    (void)input;
+    SEL pendingSel = NSSelectorFromString(@"hasPendingInput");
+    Method pendingMethod = class_getInstanceMethod(object_getClass(host), pendingSel);
+    if (!pendingMethod || strcmp(method_getTypeEncoding(pendingMethod), "B16@0:8")) return NO;
+    BOOL nativeEmpty = WTKeyboardViewFlag(bar, NSSelectorFromString(@"currentTopBarEmpty"));
+    BOOL pending = ((BOOL (*)(id,SEL))objc_msgSend)(host,pendingSel);
+    if (!nativeEmpty || pending || objc_getAssociatedObject(bar, &WTIdlePendingKey)) return NO;
+    UIView *pendingView = WTObject(bar, NSSelectorFromString(@"pendingInputView"));
+    if ([pendingView isKindOfClass:UIView.class] && pendingView.window && !pendingView.hidden && pendingView.alpha > .01) {
+        id pendingModel = WTObject(pendingView, NSSelectorFromString(@"pendingInput"));
+        NSString *plain = WTObject(pendingModel, NSSelectorFromString(@"fullPlain"));
+        UILabel *label = WTObject(pendingView, NSSelectorFromString(@"label"));
+        if (([plain isKindOfClass:NSString.class] && plain.length) ||
+            ([label isKindOfClass:UILabel.class] && label.text.length)) return NO;
+    }
+    // currentCandidateView may be the business/predictive list rather than candidateWords' backing list.
+    id candidate = WTObject(bar, NSSelectorFromString(@"currentCandidateView"));
+    BOOL words = WTIdleHasWords(bar, @"candidateWords") || WTIdleHasWords(candidate, @"candidateWords");
+    return WTIdleNativeFree(nativeEmpty, pending, words, 0);
+}
+
+static BOOL WTNativeCandidateVisible(UIView *bar) {
+    UIView *candidate = WTObject(bar, NSSelectorFromString(@"currentCandidateView"));
+    if (![candidate isKindOfClass:UIView.class] || !candidate.window || ![candidate isDescendantOfView:bar] ||
+        CGRectIsEmpty(candidate.bounds)) return NO;
+    for (UIView *v = candidate; v && v != bar; v = v.superview)
+        if (v.hidden || v.alpha < .05) return NO;
+    return WTIdleHasWords(candidate, @"candidateWords") || WTIdleHasWords(bar, @"candidateWords");
+}
+
+static void WTIdleSetChrome(UIView *input, UIView *bar, BOOL owned) {
+    if (!input || owned == (objc_getAssociatedObject(input, &WTIdleOwnsChromeKey) != nil)) return;
+    objc_setAssociatedObject(input, &WTIdleOwnsChromeKey, owned ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UIButton *logo = WTObject(input, NSSelectorFromString(@"logoButton"));
+    if ([logo isKindOfClass:NSClassFromString(@"WBButton")]) WTApplyLogoSuppression(logo, input);
+    BOOL hide = owned || [WTRegion(@"toolbar")[@"hidden"] boolValue];
+    UIView *tools = WTObject(bar, NSSelectorFromString(@"toolBar"));
+    if ([tools isKindOfClass:WTFunctionToolbarClass]) WTRegionSuppress(tools, hide, NO);
+    for (UIView *child in bar.subviews) {
+        if ([child isKindOfClass:WTFunctionToolbarClass]) WTRegionSuppress(child, hide, NO);
+        else if (child == tools) for (UIView *nested in child.subviews)
+            if ([nested isKindOfClass:WTFunctionToolbarClass]) WTRegionSuppress(nested, hide, NO);
+    }
+}
+
+static void WTIdleDetachRow(UIView *input) {
+    UIView *row = objc_getAssociatedObject(input, &WTIdleRowKey);
+    if (!row) return;
+    objc_setAssociatedObject(input, &WTIdleRowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    row.userInteractionEnabled = NO;
+    row.hidden = YES; // Keep renderer state for a later idle transition within this keyboard session.
+}
+
+static void WTIdleRemoveRow(UIView *input) {
+    WTIdleDetachRow(input);
+    WTIdleSetChrome(input, WTObject(input, NSSelectorFromString(@"topBar")), NO);
+}
+static void WTIdleReleaseCachedRow(UIView *input) {
+    WTIdleRemoveRow(input);
+    UIView *row = objc_getAssociatedObject(input,&WTIdleCachedRowKey);
+    [row removeFromSuperview];
+    objc_setAssociatedObject(input,&WTIdleCachedRowKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static WTIdleMode WTIdleCurrentMode(UIView *input, UIView *bar, id host, BOOL available, BOOL nativeFree) {
+    if (![WTRegion(@"toolbar")[@"idle"] boolValue] || !available) return WTIdleHostHeader;
+    NSInteger panel = WTIdlePanel(host);
+    BOOL native = !nativeFree && WTNativeCandidateVisible(bar);
+    return WTIdleResolve(1, panel, available, native, nativeFree,
+                         objc_getAssociatedObject(input, &WTIdleToolsKey) != nil);
+}
+
+static void WTIdleNativeChanged(UIView *bar) {
+    UIView *input = WTInputRoot;
+    if (!input || !bar || ![WTRegion(@"toolbar")[@"idle"] boolValue] ||
+        bar != WTObject(input, NSSelectorFromString(@"topBar"))) return;
+    // Observe the real candidate view; never seed it with fabricated IME IDs or force its state.
+    id host = WTIdleHost(bar);
+    BOOL available = WTIdleHeaderAvailable(input, bar);
+    BOOL nativeFree = available && WTHeaderIsFree(input, bar, host);
+    WTIdleMode mode = WTIdleCurrentMode(input,bar,host,available,nativeFree);
+    UIView *row = objc_getAssociatedObject(input, &WTIdleRowKey);
+    if (mode != WTIdleStarterCandidates) {
+        if (row) WTIdleDetachRow(input);
+        WTIdleSetChrome(input,bar,mode == WTIdleNativeCandidates);
+    } else if (!row) {
+        [input setNeedsLayout];
+    }
+}
+
+static void (*WTOriginalTopPending)(UIView *,SEL,id);
+static void WTTopPending(UIView *bar, SEL selector, id model) {
+    // setPendingInput: also runs when WeType composes inline and does not create a pending-input view.
+    BOOL enabled = [WTRegion(@"toolbar")[@"idle"] boolValue];
+    NSString *text = enabled ? WTObject(model, NSSelectorFromString(@"fullPlain")) : nil;
+    if (![text isKindOfClass:NSString.class] || !text.length)
+        text = enabled ? WTObject(model, NSSelectorFromString(@"plain")) : nil;
+    BOOL pending = [text isKindOfClass:NSString.class] && text.length;
+    if (pending != (objc_getAssociatedObject(bar, &WTIdlePendingKey) != nil))
+        objc_setAssociatedObject(bar, &WTIdlePendingKey, pending ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (pending && bar == WTObject(WTInputRoot, NSSelectorFromString(@"topBar"))) {
+        if (objc_getAssociatedObject(WTInputRoot, &WTIdleToolsKey))
+            objc_setAssociatedObject(WTInputRoot, &WTIdleToolsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        WTIdleDetachRow(WTInputRoot);
+    }
+    WTOriginalTopPending(bar,selector,model);
+    if (enabled) WTIdleNativeChanged(bar);
+}
+
+static void (*WTOriginalTopState)(UIView *,SEL);
+static void WTTopState(UIView *bar, SEL selector) {
+    WTOriginalTopState(bar,selector);
+    WTIdleNativeChanged(bar);
+}
+
+static void (*WTOriginalTopWords)(UIView *,SEL,id,NSUInteger);
+static void WTTopWords(UIView *bar, SEL selector, id words, NSUInteger focus) {
+    if (objc_getAssociatedObject(WTInputRoot, &WTIdleRowKey) && [words respondsToSelector:@selector(count)] &&
+        [words count] && bar == WTObject(WTInputRoot, NSSelectorFromString(@"topBar"))) WTIdleDetachRow(WTInputRoot);
+    WTOriginalTopWords(bar,selector,words,focus);
+    WTIdleNativeChanged(bar);
+}
+
+static BOOL WTIdleHostVersionKnown(void) {
+    static BOOL known = NO; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *build = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"];
+        known = [build isEqual:@"755"] || [build isEqual:@"759"];
+    });
+    return known;
+}
+
+static BOOL WTIdleMethod(Class c, NSString *name, const char *encoding) {
+    Method m = class_getInstanceMethod(c, NSSelectorFromString(name));
+    return m && !strcmp(method_getTypeEncoding(m), encoding);
+}
+
+static CGRect WTIdleRowFrame(UIView *input, UIView *bar, UIView *board) {
+    if (!bar || ![bar isDescendantOfView:input]) return CGRectZero;
+    CGRect bounds = bar.bounds;
+    CGRect header = CGRectIntersection(input.bounds, [bar convertRect:bounds toView:input]);
+    if (CGRectIsNull(header) || CGRectIsEmpty(header)) return CGRectZero;
+    UIView *native = WTObject(bar, NSSelectorFromString(@"currentCandidateView"));
+    // This getter does not construct a view. Even when the original candidate row is hidden,
+    // WBTopBar lays out its frame. Read geometry only, never borrow its model/delegate.
+    if ([native isKindOfClass:WTCandidateViewClass] && [native isDescendantOfView:bar] &&
+        !CGRectIsEmpty(native.bounds)) {
+        CGRect rect = CGRectIntersection(header, [native convertRect:native.bounds toView:input]);
+        if (!CGRectIsNull(rect) && CGRectGetWidth(rect) >= CGRectGetWidth(header)*.8 &&
+            CGRectGetHeight(rect) >= 24) header = rect;
+    } else {
+        // Verified 755/759 WBTopBar::layoutSubviews candidate frame for the empty/no-pending band:
+        // (0,max(11,keyboardContentTopInView(self)-2),bounds.width,bounds.height-y).
+        id host = WTIdleHost(bar);
+        if (WTIdleHostVersionKnown() &&
+            WTIdleMethod(object_getClass(host),@"keyboardContentTopInView:","d24@0:8@16")) {
+            CGFloat top = ((CGFloat (*)(id,SEL,id))objc_msgSend)(host,NSSelectorFromString(@"keyboardContentTopInView:"),bar);
+            CGFloat y = WTIdleNativeTop(CGRectGetHeight(bounds),top);
+            if (y > 0) {
+                CGRect rect = CGRectMake(CGRectGetMinX(bounds),CGRectGetMinY(bounds)+y,CGRectGetWidth(bounds),CGRectGetHeight(bounds)-y);
+                header = CGRectIntersection(input.bounds,[bar convertRect:rect toView:input]);
+            }
+        }
+    }
+    if (board.window && [board isDescendantOfView:input]) {
+        CGRect keys = CGRectIntersection(input.bounds,[board convertRect:board.bounds toView:input]);
+        if (!CGRectIsNull(keys)) {
+            CGFloat limit = CGRectGetMinY(keys);
+            if (limit > CGRectGetMinY(header)) header.size.height = MIN(header.size.height, limit - CGRectGetMinY(header));
+        }
+    }
+    return CGRectIsNull(header) ? CGRectZero : header;
+}
+
+static void WTIdleSelectionFeedback(id host) {
+    // Native didSelectCandidateWord:source:index:isFirstScreen: calls this with type 0.
+    // The host reads the current option mask (including both disabled); do not call the generator directly.
+    SEL sel = NSSelectorFromString(@"impactFeedback:");
+    Method m = class_getInstanceMethod(object_getClass(host),sel);
+    if (m && !strcmp(method_getTypeEncoding(m), "v24@0:8Q16"))
+        ((void (*)(id,SEL,NSUInteger))objc_msgSend)(host,sel,0);
+}
+
+// A drag beginning on a word button must cancel that touch and remain a scroll,
+// never insert a word. UIScrollView's default may decline cancellation for UIControl.
+@interface WTIdleScrollView : UIScrollView
+@end
+@implementation WTIdleScrollView
+- (BOOL)touchesShouldCancelInContentView:(UIView *)view {
+    return [view isKindOfClass:UIControl.class] || [super touchesShouldCancelInContentView:view];
+}
+@end
+
+@interface WTIdleStrip : UIView {
+@public
+    int _selecting;
+}
+@property(nonatomic,weak) UIView *input;
+@property(nonatomic,strong) UIView *nativeRender;
+@property(nonatomic) BOOL attemptedNative;
+@property(nonatomic,strong) UIScrollView *scroller;
+@property(nonatomic,strong) UIStackView *words;
+@property(nonatomic,strong) NSArray<UIButton *> *wordButtons;
+@property(nonatomic,strong) UIColor *lastInk;
+@property(nonatomic,weak) NSDictionary *styledSettings;
+@property(nonatomic) UIUserInterfaceStyle styledStyle;
+@property(nonatomic) CGFloat headerHeight;
+
+@end
+
+static void WTIdleSelectWord(UIView *input, WTIdleStrip *row, NSString *word);
+
+@implementation WTIdleStrip
+// WBCandidateView delegate (same selectors/arguments as WBTopBar in 755 and 759).
+// All fixed words are local display-only models; no engine ID, learning or report calls.
+- (void)candidateView:(UIView *)view didSelectCandidate:(id)candidate atIndex:(NSInteger)index isFirstScreen:(BOOL)first {
+    (void)first;
+    NSArray<NSString *> *words = WTStarterWords();
+    if (view != self.nativeRender || !WTIdleRenderedIndex(index,words.count,1)) return;
+    NSString *word = WTObject(candidate, NSSelectorFromString(@"word"));
+    if (WTIdleRenderedIndex(index,words.count,[word isKindOfClass:NSString.class] && [word isEqual:words[(NSUInteger)index]]))
+        WTIdleSelectWord(self.input,self,word);
+}
+- (void)candidateView:(__unused UIView *)v touchBeginAtCandidate:(__unused id)c atIndex:(__unused NSInteger)i isFirstScreen:(__unused BOOL)f {}
+- (void)candidateView:(__unused UIView *)v requireMoreCandidate:(__unused id)c {}
+- (void)candidateView:(__unused UIView *)v scrollViewDidScroll:(__unused id)s {}
+- (void)candidateView:(__unused UIView *)v willResetContentOffset:(__unused CGPoint)p {}
+- (BOOL)candidateView:(__unused UIView *)v didLongPressCandidate:(__unused id)c atIndex:(__unused NSInteger)i isFirstScreen:(__unused BOOL)f sourceRect:(__unused CGRect)r { return NO; }
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.clipsToBounds = YES;
+        _scroller = [WTIdleScrollView new];
+        _scroller.showsHorizontalScrollIndicator = NO;
+        _scroller.delaysContentTouches = NO;
+        _scroller.canCancelContentTouches = YES;
+        _scroller.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+        _words = [UIStackView new];
+        _words.distribution = UIStackViewDistributionFillEqually;
+        [_scroller addSubview:_words]; [self addSubview:_scroller];
+        // Idle uses the complete horizontal lane. No right-side button or expanded
+        // panel is installed, so these touches can only reach candidates/scrolling.
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = CGRectGetWidth(self.bounds), h = MIN(CGRectGetHeight(self.bounds),self.headerHeight);
+    if (self.nativeRender) self.nativeRender.frame = CGRectMake(0,0,w,h);
+    CGFloat available = WTIdleCandidateWidth(WTIdleStarterCandidates,w,40);
+    self.scroller.frame = CGRectMake(0,0,available,h);
+    UIButton *first = self.words.arrangedSubviews.firstObject;
+    CGFloat minWidth = MAX(32,ceil(first.titleLabel.font.pointSize)+12);
+    CGFloat content = WTIdleScrollContentWidth(available,self.words.arrangedSubviews.count,minWidth);
+    self.words.frame = CGRectMake(0,0,content,h);
+    self.scroller.contentSize = CGSizeMake(content,h);
+}
+@end
+
+static NSNumber *WTCandidateSize(void);
+static void WTCandidateRefresh(UIView *view);
+static void WTUpdateIdleHeader(UIView *input);
+
+// Only this local renderer subclass overrides exposure and long-press. The owner
+// WBTopBar's ordinary candidate view is not modified or fed any of our local models.
+static void WTStarterNoExposure(__unused id self, __unused SEL sel, __unused id arrange,
+                                __unused id item, __unused id cell, __unused NSUInteger index) {}
+static BOOL WTStarterNoLongPress(__unused id self, __unused SEL sel, __unused id recognizer) { return NO; }
+static Class WTIdleNativeRendererClass(void) {
+    static Class renderer; static dispatch_once_t once;
+    if (!WTIdleHostVersionKnown()) return Nil;
+    dispatch_once(&once, ^{
+        Class base = WTCandidateViewClass;
+        Class word = NSClassFromString(@"KBIMECandidateWord");
+        if (!WTIdleMethod(base, @"initWithFrame:", "@48@0:8{CGRect={CGPoint=dd}{CGSize=dd}}16") ||
+            !WTIdleMethod(base, @"setDelegate:", "v24@0:8@16") ||
+            !WTIdleMethod(base, @"setActive:", "v20@0:8B16") ||
+            !WTIdleMethod(base, @"setCanExpand:", "v20@0:8B16") ||
+            !WTIdleMethod(base, @"setHidesRightButton:", "v20@0:8B16") ||
+            !WTIdleMethod(base, @"hidesRightButton", "B16@0:8") ||
+            !WTIdleMethod(base, @"expandButton", "@16@0:8") ||
+            !WTIdleMethod(base, @"candidateWords", "@16@0:8") ||
+            !WTIdleMethod(base, @"presentationTypeDidChange", "v16@0:8") ||
+            !WTIdleMethod(base, @"setCandidateWords:focusedIndex:completion:", "v40@0:8@16Q24@?32") ||
+            !WTIdleMethod(base, @"arrangeView:didFullShowArrangeItem:forCell:atIndex:", "v48@0:8@16@24@32Q40") ||
+            !WTIdleMethod(base, @"gestureRecognizerShouldBegin:", "B24@0:8@16") ||
+            !WTIdleMethod(word, @"initWithString:", "@24@0:8@16") ||
+            !WTIdleMethod(word, @"word", "@16@0:8")) return;
+        Class c = objc_allocateClassPair(base,"WTStarterNativeCandidateRenderer",0);
+        if (!c) return;
+        BOOL added = class_addMethod(c,NSSelectorFromString(@"arrangeView:didFullShowArrangeItem:forCell:atIndex:"),
+                                    (IMP)WTStarterNoExposure,"v48@0:8@16@24@32Q40");
+        added = class_addMethod(c,NSSelectorFromString(@"gestureRecognizerShouldBegin:"),
+                                (IMP)WTStarterNoLongPress,"B24@0:8@16") && added;
+        if (!added) { objc_disposeClassPair(c); return; }
+        objc_registerClassPair(c); renderer = c;
+    });
+    return renderer;
+}
+
+// This is a local view-model initializer (no engine IDs or session mutation).
+@protocol WTIdleDisplayWord <NSObject>
+- (instancetype)initWithString:(NSString *)word;
+@end
+
+static void WTIdleInstallNativeRenderer(WTIdleStrip *row, id host) {
+    if (row.attemptedNative || row.nativeRender || !row.window) return;
+    Class renderer = WTIdleNativeRendererClass();
+    if (!renderer) { row.attemptedNative = YES; return; }
+    if (![host isKindOfClass:NSClassFromString(@"WBRootViewManager")]) return;
+    row.attemptedNative = YES;
+    CGRect frame = CGRectMake(0,0,row.bounds.size.width,row.headerHeight);
+    UIView *view = [[renderer alloc] initWithFrame:frame];
+    if (!view || ![view isKindOfClass:renderer]) return;
+    view.hidden = YES;
+    [row addSubview:view];
+    // UIView's Hosting category obtains context through the responder chain. Refuse
+    // to use this renderer without the same live keyboard host as the native row.
+    if (WTObject(WTObject(view,NSSelectorFromString(@"context")),NSSelectorFromString(@"hosting")) != host) {
+        [view removeFromSuperview]; return;
+    }
+    NSMutableArray *models = [NSMutableArray new];
+    Class wordClass = NSClassFromString(@"KBIMECandidateWord");
+    for (NSString *word in WTStarterWords()) {
+        id<WTIdleDisplayWord> model = [(id<WTIdleDisplayWord>)[wordClass alloc] initWithString:word];
+        if (!model || ![WTObject(model,NSSelectorFromString(@"word")) isEqual:word]) {
+            [view removeFromSuperview]; return;
+        }
+        [models addObject:model];
+    }
+    UIButton *arrow = WTObject(view,NSSelectorFromString(@"expandButton"));
+    if (![arrow isKindOfClass:UIButton.class]) { [view removeFromSuperview]; return; }
+
+    row.nativeRender = view;
+    // Only our private delegate receives synthetic word touches. Never call
+    // WBTopBar didSelectCandidate or install models into WBRootViewManager.
+    ((void (*)(id,SEL,id))objc_msgSend)(view,NSSelectorFromString(@"setDelegate:"),row);
+    ((void (*)(id,SEL,BOOL))objc_msgSend)(view,NSSelectorFromString(@"setActive:"),YES);
+    ((void (*)(id,SEL,BOOL))objc_msgSend)(view,NSSelectorFromString(@"setCanExpand:"),YES);
+    // This native flag removes the entire action region, including its separator,
+    // and layoutSubviews computes the arrange view from the full width (755/759).
+    ((void (*)(id,SEL,BOOL))objc_msgSend)(view,NSSelectorFromString(@"setHidesRightButton:"),
+                                        !WTIdleShowsRightAction(WTIdleStarterCandidates));
+    ((void (*)(id,SEL))objc_msgSend)(view,NSSelectorFromString(@"presentationTypeDidChange"));
+    ((void (*)(id,SEL,id,NSUInteger,id))objc_msgSend)(view,NSSelectorFromString(@"setCandidateWords:focusedIndex:completion:"),
+                                                    models,NSNotFound,nil);
+    [arrow removeTarget:nil action:NULL forControlEvents:UIControlEventAllEvents];
+    arrow.hidden = YES;
+    arrow.userInteractionEnabled = NO;
+    arrow.enabled = NO;
+    arrow.isAccessibilityElement = NO;
+    arrow.accessibilityElementsHidden = YES;
+    view.hidden = NO; [view setNeedsLayout]; [view layoutIfNeeded];
+    id populated = WTObject(view,NSSelectorFromString(@"candidateWords"));
+    if (![populated respondsToSelector:@selector(count)] || [populated count] != models.count ||
+        !WTKeyboardViewFlag(view,NSSelectorFromString(@"hidesRightButton")) || !arrow.hidden || arrow.userInteractionEnabled) {
+        // Unsupported state even with a compatible ABI: keep the old local row clickable.
+        ((void (*)(id,SEL,id))objc_msgSend)(view,NSSelectorFromString(@"setDelegate:"),nil);
+        [view removeFromSuperview]; row.nativeRender = nil; return;
+    }
+    row.scroller.hidden = YES;
+}
+
+
+static BOOL WTIdleStillOwns(UIView *input, WTIdleStrip *row, UIView *bar, id host) {
+    if (!input || !row.window || input != WTInputRoot || row != objc_getAssociatedObject(input, &WTIdleRowKey) ||
+        !WTIdleHeaderAvailable(input,bar)) return NO;
+    return WTIdleCurrentMode(input,bar,host,YES,WTHeaderIsFree(input,bar,host)) == WTIdleStarterCandidates;
+}
+
+// Verified on 755 and 759: insertTextDocument:(NSString *) delegates to the native
+// insertTextDocument:reason: path, which updates the document and notifies the IME.
+// Do NOT synthesize KBIMECandidateWord/engine IDs, reset its session, or perform a
+// second proxy insertion if the native path elects not to edit a particular field.
+static BOOL WTIdleHostCanCommit(id host) {
+    if (!WTIdleHostVersionKnown() || ![host isKindOfClass:NSClassFromString(@"WBRootViewManager")]) return NO;
+    Method m = class_getInstanceMethod(object_getClass(host), NSSelectorFromString(@"insertTextDocument:"));
+    return m && !strcmp(method_getTypeEncoding(m), "v24@0:8@16");
+}
+
+// Native results are never mirrored: their real controls keep selection, expand and feedback.
+static void WTIdleSelectWord(UIView *input, WTIdleStrip *row, NSString *word) {
+    UIView *bar = WTObject(input, NSSelectorFromString(@"topBar"));
+    id host = WTIdleHost(bar);
+    if (!WTIdleStillOwns(input,row,bar,host) || ![WTKeyboardController isKindOfClass:UIInputViewController.class]) {
+        [input setNeedsLayout]; return;
+    }
+    id<UITextDocumentProxy> proxy = [(UIInputViewController *)WTKeyboardController textDocumentProxy];
+    if (!proxy || !WTIdleBeginSelection(&row->_selecting)) return;
+    if (WTIdleHostCanCommit(host))
+        ((void (*)(id,SEL,NSString *))objc_msgSend)(host, NSSelectorFromString(@"insertTextDocument:"), word);
+    else
+        [proxy insertText:word];
+    WTIdleSelectionFeedback(host);
+    row->_selecting = 0;
+    WTCheckReturnState();
+    WTIdleNativeChanged(bar);  // An immediate native association now owns the strip, even in a nonempty field.
+    [input setNeedsLayout];    // Otherwise the starter words remain actionable; do not consume the strip.
+}
+
+static UIButton *WTIdleWordButton(UIView *input, WTIdleStrip *row, NSString *word) {
+    __weak WTIdleStrip *weakRow = row; __weak UIView *weakInput = input;
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setTitle:word forState:UIControlStateNormal];
+    [button addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
+        WTIdleSelectWord(weakInput,weakRow,word);
+    }] forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+static void WTBuildIdleButtons(WTIdleStrip *row, UIView *input) {
+    row.input = input;
+    NSMutableArray *buttons = [NSMutableArray new];
+    for (NSString *word in WTStarterWords()) {
+        UIButton *button = WTIdleWordButton(input,row,word);
+        [buttons addObject:button]; [row.words addArrangedSubview:button];
+    }
+    row.wordButtons = buttons;
+}
+
+static BOOL WTIdleCacheTracking(UIView *view) {
+    if ([view isKindOfClass:UIControl.class] && ((UIControl *)view).isTracking) return YES;
+    if ([view isKindOfClass:UIScrollView.class]) {
+        UIScrollView *scroll = (UIScrollView *)view;
+        if (scroll.isTracking || scroll.isDragging || scroll.isDecelerating) return YES;
+    }
+    for (UIGestureRecognizer *gesture in view.gestureRecognizers)
+        if (gesture.numberOfTouches || gesture.state == UIGestureRecognizerStateBegan ||
+            gesture.state == UIGestureRecognizerStateChanged) return YES;
+    // Only the small private starter row; not the keyboard's whole view tree.
+    for (UIView *subview in view.subviews) if (WTIdleCacheTracking(subview)) return YES;
+    return NO;
+}
+
+static void WTTrimHiddenIdleRow(UIView *input) {
+    if (!input) return;
+    WTIdleStrip *cached = objc_getAssociatedObject(input, &WTIdleCachedRowKey);
+    BOOL active = objc_getAssociatedObject(input, &WTIdleRowKey) != nil;
+    if (![cached isKindOfClass:WTIdleStrip.class] || active || !cached.hidden || cached.userInteractionEnabled ||
+        cached->_selecting || WTIdleCacheTracking(cached)) return;
+    UIView *bar = WTObject(input, NSSelectorFromString(@"topBar"));
+    id host = WTIdleHost(bar);
+    BOOL noComposition = [bar isKindOfClass:UIView.class] && host && WTHeaderIsFree(input,bar,host);
+    if (!WTIdleMayDiscardCache(active,cached.hidden,cached.userInteractionEnabled,cached->_selecting,0,noComposition)) return;
+    // Do not restore chrome or touch the real candidate row when disposing
+    // this non-active cache. Detach its private renderer delegate only.
+    if (cached.nativeRender)
+        ((void (*)(id,SEL,id))objc_msgSend)(cached.nativeRender,NSSelectorFromString(@"setDelegate:"),nil);
+    [cached removeFromSuperview];
+    objc_setAssociatedObject(input,&WTIdleCachedRowKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    WTTrace(@"资源警告：清理已经隐藏的空闲候选缓存");
+}
+
+static void WTUpdateIdleHeader(UIView *input) {
+    if (!input || input != WTInputRoot) return;
+    NSDictionary *toolbar = WTRegion(@"toolbar");
+    WTIdleStrip *row = objc_getAssociatedObject(input, &WTIdleRowKey);
+    NSArray *old = objc_getAssociatedObject(input, &WTCompactKey);
+    CGFloat compact = WTTopGapHasConfiguredCap() ? 0 : [toolbar[@"compact"] doubleValue];
+    BOOL idle = [toolbar[@"idle"] boolValue];
+    if (!idle && objc_getAssociatedObject(input, &WTIdleCachedRowKey)) WTIdleReleaseCachedRow(input);
+    if (!idle && objc_getAssociatedObject(input, &WTIdleToolsKey))
+        objc_setAssociatedObject(input, &WTIdleToolsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!idle && !compact && !row && !old && !objc_getAssociatedObject(input,&WTIdleOwnsChromeKey)) return;
+    UIView *bar = WTObject(input, NSSelectorFromString(@"topBar"));
+    UIView *board = WTObject(input, NSSelectorFromString(@"keyboardView"));
+    if (![bar isKindOfClass:UIView.class]) bar = nil;
+    if (![board isKindOfClass:UIView.class]) board = nil;
+    id host = WTIdleHost(bar);
+    BOOL available = WTIdleHeaderAvailable(input,bar);
+    // Once the requested temporary tool has opened, resume idle suggestions on returning.
+    if (objc_getAssociatedObject(input, &WTIdleToolsKey) && (!available || !WTIdleChineseBoard(WTIdlePanel(host))))
+        objc_setAssociatedObject(input, &WTIdleToolsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    BOOL freeBar = available && WTHeaderIsFree(input,bar,host);
+    WTIdleMode mode = WTIdleCurrentMode(input,bar,host,available,freeBar);
+    CGRect frame = mode == WTIdleStarterCandidates ? WTIdleRowFrame(input,bar,board) : CGRectZero;
+    BOOL show = CGRectGetWidth(frame) >= 78 && CGRectGetHeight(frame) >= 24;
+    if (!show && row) WTIdleDetachRow(input);
+    WTIdleSetChrome(input,bar,show || mode == WTIdleNativeCandidates);
+    if (show) {
+        if (!row) {
+            row = objc_getAssociatedObject(input,&WTIdleCachedRowKey);
+            if (!row) {
+                row = [WTIdleStrip new];
+                WTBuildIdleButtons(row,input);
+                objc_setAssociatedObject(input,&WTIdleCachedRowKey,row,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            row.hidden = NO; row.userInteractionEnabled = YES;
+            objc_setAssociatedObject(input,&WTIdleRowKey,row,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (row.superview != input) [input addSubview:row];
+        else if (input.subviews.lastObject != row) [input bringSubviewToFront:row];
+        row.headerHeight = CGRectGetHeight(frame);
+        if (!CGRectEqualToRect(row.frame,frame)) row.frame = frame;
+        WTIdleInstallNativeRenderer(row, host);
+        if (row.styledSettings != WTCurrent || row.styledStyle != bar.traitCollection.userInterfaceStyle || !row.lastInk) {
+            row.styledSettings = WTCurrent; row.styledStyle = bar.traitCollection.userInterfaceStyle;
+            NSDictionary *spec = WTRegion(@"candidate");
+            UIColor *ink = WTRegionColor(spec, WTDark(bar), @"Ink") ?:
+                WTElementColor(WTCurrent,WTDark(bar),@"candidateBar",@"tint") ?: UIColor.labelColor;
+            UIFont *stock = nil;
+            if (WTIdleHostVersionKnown() && WTIdleMethod(object_getClass(host),@"candidateTextAttributesWithSource:","@24@0:8q16")) {
+                id attrs = ((id (*)(id,SEL,NSInteger))objc_msgSend)(host,NSSelectorFromString(@"candidateTextAttributesWithSource:"),1);
+                if ([attrs isKindOfClass:NSDictionary.class] && [attrs[NSFontAttributeName] isKindOfClass:UIFont.class])
+                    stock = attrs[NSFontAttributeName];
+            }
+            CGFloat size = [(WTCandidateSize() ?: @(stock ? stock.pointSize : 18)) doubleValue];
+            UIFont *font = WTThemeFont(WTCurrent,stock ? [stock fontWithSize:size] : [UIFont systemFontOfSize:size]);
+            row.lastInk = ink; row.tintColor = ink;
+            if (row.nativeRender) WTCandidateRefresh(row.nativeRender);
+            for (UIButton *button in row.wordButtons) {
+                [button setTitleColor:ink forState:UIControlStateNormal];
+                button.titleLabel.font = font;
+            }
+            [row setNeedsLayout];
+        }
+    }
+    if (old && old[0] != board) {
+        UIView *former = old[0];
+        if (CGRectEqualToRect(former.frame, [old[2] CGRectValue])) former.frame = [old[1] CGRectValue];
+        old = nil;
+        objc_setAssociatedObject(input, &WTCompactKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!board.superview || !CGAffineTransformIsIdentity(board.transform)) return;
+    CGRect base = old && CGRectEqualToRect(board.frame, [old[2] CGRectValue]) ? [old[1] CGRectValue] : board.frame;
+    CGRect adjusted = base;
+    // Only reclaim a verified empty gap. Keep the keyboard bottom fixed and never move the candidate hit targets.
+    if (!show && freeBar && compact > 0 && [toolbar[@"hidden"] boolValue] && [toolbar[@"logoHidden"] boolValue] &&
+        ![bar isDescendantOfView:board] && ![board isDescendantOfView:bar]) {
+        CGRect top = [bar convertRect:bar.bounds toView:board.superview];
+        CGFloat space = MIN(base.origin.y - CGRectGetMinY(top), base.origin.y - CGRectGetMinY(board.superview.bounds));
+        CGFloat shift = MIN(compact, MAX(0, space - 4));
+        if (fabs(base.origin.y - CGRectGetMaxY(top)) < 12 && shift > 0) {
+            adjusted.origin.y -= shift;
+            adjusted.size.height += shift;
+        }
+    }
+    if (!CGRectEqualToRect(board.frame, adjusted)) board.frame = adjusted;
+    if (!CGRectEqualToRect(base, adjusted))
+        objc_setAssociatedObject(input, &WTCompactKey, @[board,[NSValue valueWithCGRect:base],[NSValue valueWithCGRect:adjusted]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    else if (old) objc_setAssociatedObject(input, &WTCompactKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void WTTopLayout(UIView *bar, SEL selector) {
+    WTOriginalTopLayout(bar, selector);
+    if (bar == WTObject(WTInputRoot, NSSelectorFromString(@"topBar"))) WTUpdateIdleHeader(WTInputRoot);
+}
+
 static void WTInputLayout(UIView *view, SEL selector) {
     WTOriginalInputLayout(view, selector);
     UIUserInterfaceStyle style = view.traitCollection.userInterfaceStyle;
@@ -1275,12 +2550,15 @@ static void WTInputLayout(UIView *view, SEL selector) {
         WTLastInputStyle = style;
     }
     if (view.window && WTInputRoot != view) {
+        WTStopAmbient(WTInputRoot.layer);
+        WTIdleReleaseCachedRow(WTInputRoot);
         WTInputRoot = view;
         WTObserveVisibleSettings();
         dispatch_async(dispatch_get_main_queue(), ^{ WTReloadKeyboard(@"input-layout", NO); });
     }
     WTToolbarButton(WTObject(view, NSSelectorFromString(@"logoButton")), @"brand");
     WTUpdatePanelColor(view);
+    WTUpdateIdleHeader(view);
     WTUpdateKeyLayoutEditor(WTKeyboardController, view, WTCurrent, WTLayoutEditing);
 
 }
@@ -1303,7 +2581,7 @@ static BOOL WTCandidateIsFocused(UIView *cell) {
 }
 
 static NSNumber *WTCandidateSize(void) {
-    return WTOn() ? WTElementMetric(WTCurrent, @"candidateBar", @"textSize") : nil;
+    return WTRegion(@"candidate")[@"size"] ?: (WTOn() ? WTElementMetric(WTCurrent, @"candidateBar", @"textSize") : nil);
 }
 
 static CGFloat WTCandidateWidth(id item, SEL selector, id arrange, NSDictionary *attributes,
@@ -1328,8 +2606,9 @@ static void WTCandidateText(UIView *cell, SEL selector) {
     NSNumber *size = WTCandidateSize();
     if (!size) WTObserveLabelFont(label, @"candidateBar");
     UIColor *tint = WTOn() && WTCandidateIsFocused(cell) ?
+        WTRegionColor(WTRegion(@"candidate"), WTDark(cell), @"Accent") ?:
         WTElementColor(WTCurrent, WTDark(cell), @"candidateFocus", @"tint") : nil;
-    if (WTOn() && !tint) tint = WTElementColor(WTCurrent, WTDark(cell), @"candidateBar", @"tint");
+    if (WTOn() && !tint) tint = WTRegionColor(WTRegion(@"candidate"), WTDark(cell), @"Ink") ?: WTElementColor(WTCurrent, WTDark(cell), @"candidateBar", @"tint");
     WTStyleLabel(label, WTCurrent, size, tint);
     if (size) [cell setNeedsLayout];
 }
@@ -1343,7 +2622,8 @@ static void WTRestoreCandidateFocus(CALayer *layer) {
 
 static void WTDrawCandidateFocus(UIView *cell) {
     BOOL focused = WTOn() && WTCandidateIsFocused(cell);
-    UIColor *color = focused ? WTElementColor(WTCurrent, WTDark(cell), @"candidateFocus", @"fill") : nil;
+    UIColor *color = focused ? WTRegionColor(WTRegion(@"candidate"), WTDark(cell), @"Focus") ?:
+        WTElementColor(WTCurrent, WTDark(cell), @"candidateFocus", @"fill") : nil;
     NSNumber *radius = focused ? WTElementMetric(WTCurrent, @"candidateFocus", @"radius") : nil;
     NSNumber *size = focused ? WTCandidateSize() : nil;
     CALayer *native = WTObject(cell, NSSelectorFromString(@"backgroundLayer"));
@@ -1411,7 +2691,9 @@ static void WTSplitCandidateLayout(UIView *view, SEL selector) {
     WTOriginalSplitCandidateLayout(view, selector);
     BOOL dark = WTDark(view);
     BOOL hide = WTHideCandidateBackground() || (WTOn() &&
-        (WTElementColor(WTCurrent, dark, @"candidateBar", @"fill") ||
+        (WTRegionColor(WTRegion(@"candidate"), dark, @"Fill") || WTRegion(@"candidate")[@"inset"] ||
+         WTRegion(@"candidate")[@"height"] || WTRegion(@"candidate")[@"radius"] ||
+         WTElementColor(WTCurrent, dark, @"candidateBar", @"fill") ||
          WTElementMetric(WTCurrent, @"candidateBar", @"width") ||
          WTElementMetric(WTCurrent, @"candidateBar", @"height") ||
          WTElementMetric(WTCurrent, @"candidateBar", @"radius")));
@@ -1426,16 +2708,18 @@ static void WTCandidateLayout(UIView *view, SEL selector) {
     CGRect bounds = view.bounds;
     WTObserveAppearance(@"candidateBar", @{@"width":@(CGRectGetWidth(bounds)), @"height":@(CGRectGetHeight(bounds)),
                                           @"radius":@8}, nil);
-    NSNumber *width = WTOn() ? WTElementMetric(WTCurrent, @"candidateBar", @"width") : nil;
-    NSNumber *height = WTOn() ? WTElementMetric(WTCurrent, @"candidateBar", @"height") : nil;
+    NSDictionary *spec = WTRegion(@"candidate");
+    NSNumber *width = WTOn() && !spec[@"inset"] ? WTElementMetric(WTCurrent, @"candidateBar", @"width") : nil;
+    NSNumber *height = WTOn() && !spec[@"height"] ? WTElementMetric(WTCurrent, @"candidateBar", @"height") : nil;
     CGFloat dx = width ? MAX(0, (CGRectGetWidth(bounds) - width.doubleValue) / 2) : 0;
     CGFloat dy = height ? MAX(0, (CGRectGetHeight(bounds) - height.doubleValue) / 2) : 0;
-    CGRect region = CGRectInset(bounds, dx, dy);
-    UIColor *color = WTOn() ? WTElementColor(WTCurrent, WTDark(view), @"candidateBar", @"fill") : nil;
-    NSNumber *radius = WTOn() ? WTElementMetric(WTCurrent, @"candidateBar", @"radius") : nil;
+    CGRect region = WTRegionRect(CGRectInset(bounds, dx, dy), spec, NO);
+    UIColor *color = WTOn() ? WTRegionColor(spec, WTDark(view), @"Fill") ?:
+        WTElementColor(WTCurrent, WTDark(view), @"candidateBar", @"fill") : nil;
+    NSNumber *radius = WTOn() ? spec[@"radius"] ?: WTElementMetric(WTCurrent, @"candidateBar", @"radius") : nil;
     id base = objc_getAssociatedObject(view, &WTCandidateBarBaseKey);
     BOOL hide = WTHideCandidateBackground();
-    if (hide || color || radius || dx || dy) {
+    if (hide || color || radius || !CGRectEqualToRect(bounds, region)) {
         UIColor *incoming = view.backgroundColor;
         if (!base || (incoming && ![incoming isEqual:UIColor.clearColor])) {
             base = incoming ?: NSNull.null;
@@ -1467,12 +2751,13 @@ static void WTCandidateRefresh(UIView *view) {
 }
 
 typedef NS_ENUM(NSInteger, WTRefreshableView) {
-    WTRefreshNone, WTRefreshKey, WTRefreshCandidate, WTRefreshCandidateCell, WTRefreshToolbar, WTRefreshToolbarButton
+    WTRefreshNone, WTRefreshCandidateSplit, WTRefreshKey, WTRefreshCandidate, WTRefreshCandidateCell, WTRefreshToolbar, WTRefreshToolbarButton
 };
 
 static WTRefreshableView WTRefreshableViewKind(UIView *view) {
     if ([view isKindOfClass:WTKeyboardKeyClass]) return WTRefreshKey;
     if ([view isKindOfClass:WTCandidateViewClass]) return WTRefreshCandidate;
+    if ([view isKindOfClass:WTSplitViewClass] || [view isKindOfClass:WTPendingClass]) return WTRefreshCandidateSplit;
     if ([view isKindOfClass:WTCandidateCellClass]) return WTRefreshCandidateCell;
     if ([view isKindOfClass:WTFunctionToolbarClass]) return WTRefreshToolbar;
     if ([view isKindOfClass:WTToolBarButtonClass]) return WTRefreshToolbarButton;
@@ -1508,6 +2793,10 @@ static void WTRefreshThemedView(UIView *view, WTRefreshableView kind) {
             break;
         case WTRefreshCandidate:
             WTCandidateRefresh(view);
+            [view setNeedsLayout];
+            break;
+        case WTRefreshCandidateSplit:
+            [view setNeedsLayout];
             break;
         case WTRefreshCandidateCell:
             WTUpdateAppearance(view, @"applyLabelAttributedText");
@@ -1515,6 +2804,7 @@ static void WTRefreshThemedView(UIView *view, WTRefreshableView kind) {
             break;
         case WTRefreshToolbar:
             WTUpdateAppearance(view, @"updateButtonsAppearance");
+            [view setNeedsLayout];
             break;
         case WTRefreshToolbarButton:
             WTToolbarButton(view, nil);
@@ -1564,6 +2854,7 @@ static void WTQueueAppearanceRefresh(void) {
         if (!root || !WTOn()) return;
         [UIView performWithoutAnimation:^{
             [WTInputRoot setNeedsLayout];
+            if ([WTCurrent[WTSkinLayers] count]) WTRefreshPanels(root);
             [root layoutIfNeeded];
             NSUInteger updated = 0;
             WTRefreshView(root, nil, &updated);
@@ -1583,6 +2874,8 @@ static void WTUpdateLayoutSession(void) {
     id context = WTObject(WTKeyboardController, NSSelectorFromString(@"inputViewContext"));
     id host = WTObject(context, NSSelectorFromString(@"hostBundleID"));
     WTLayoutEditing = [host isKindOfClass:NSString.class] && WTKeyLayoutIsEditing(host);
+    if (WTLayoutEditing) WTStopAllKeyMotion();
+    if ([WTCurrent[WTSkinAmbient] count]) [WTInputRoot setNeedsLayout];
     WTUpdateKeyLayoutEditor(WTKeyboardController, WTInputRoot, WTCurrent, WTLayoutEditing);
 }
 
@@ -1634,7 +2927,8 @@ static void WTReloadKeyboard(NSString *trigger, BOOL liveOnly) {
     if (![readStatus isEqual:@"ok"] && WTCurrent[WTRevision]) return;
     if ([trigger isEqual:@"settings-file"] && revision && [WTLastAppliedSettings[WTRevision] isEqual:revision]
         && WTLastAppliedRoot && WTLastAppliedRoot == WTVisibleKeyboardRoot()) return;
-    WTCurrent = snapshot;
+    WTSetRenderSettings(snapshot);
+    WTCheckReturnState();
     WTUpdateKeyLayoutEditor(WTKeyboardController, WTInputRoot, snapshot, WTLayoutEditing);
     UIView *root = WTVisibleKeyboardRoot();
     if (!root) {
@@ -1650,7 +2944,7 @@ static void WTReloadKeyboard(NSString *trigger, BOOL liveOnly) {
     UIViewController *controller = WTKeyboardController;
     BOOL fullAccess = [controller isKindOfClass:UIInputViewController.class] &&
                       ((UIInputViewController *)controller).hasFullAccess;
-    WTPrepareClickSound(fullAccess && WTOn() ? snapshot[WTAudioAsset] : nil);
+    WTPrepareClickSounds(fullAccess && WTOn() ? snapshot : nil);
     BOOL appeared = [trigger isEqual:@"appear"];
     BOOL sameAppearance = controller && controller == WTAppearingController;
     BOOL sameSettings = [WTLastAppliedSettings isEqual:snapshot];
@@ -1661,6 +2955,7 @@ static void WTReloadKeyboard(NSString *trigger, BOOL liveOnly) {
     BOOL reused = !appeared && WTLastAppliedRoot == root && sameSettings;
     NSUInteger keys = WTLastAppliedKeyCount;
     if (!reused) {
+        [WTInputRoot setNeedsLayout];
         BOOL measure = WTDetailedDiagnosticsEnabled();
         NSTimeInterval started = measure ? NSProcessInfo.processInfo.systemUptime : 0;
         [root layoutIfNeeded];
@@ -1745,14 +3040,17 @@ static void WTObserveVisibleSettings(void) {
 
 static void WTKeyboardAppear(id controller, SEL selector, BOOL animated) {
     WTTrace(@"键盘即将显示");
+    WTAmbientSession = YES;
+    objc_setAssociatedObject(WTInputRoot, &WTIdleToolsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     WTKeyboardController = controller;
     WTAppearingController = controller;
     WTLastAppliedRoot = nil;
     WTPreAppearanceViews = nil;
     NSString *status = nil;
     NSDictionary *settings = WTReadKeyboardSettings(&status);
-    if ([status isEqual:@"ok"] || !WTCurrent) WTCurrent = settings;
+    if ([status isEqual:@"ok"] || !WTCurrent) WTSetRenderSettings(settings);
     WTOriginalKeyboardAppear(controller, selector, animated);
+    WTCheckReturnState();
 }
 
 static void WTKeyboardDidAppear(id controller, SEL selector, BOOL animated) {
@@ -1761,8 +3059,13 @@ static void WTKeyboardDidAppear(id controller, SEL selector, BOOL animated) {
     WTUpdateLayoutSession();
     WTLog(@"键盘已显示");
     WTTraceNativeSettings(@"键盘已显示");
+    if (WTDetailedDiagnosticsEnabled())
+        WTTraceTopGap(controller, WTObject(WTInputRoot, NSSelectorFromString(@"topBar")),
+                     WTObject(WTInputRoot, NSSelectorFromString(@"keyboardView")));
     WTObserveVisibleSettings();
     WTReloadKeyboard(@"appear", NO);
+    WTCheckReturnState();
+    WTUpdateIdleHeader(WTInputRoot);
     WTAppearingController = nil;
     WTPreAppearanceViews = nil;
 }
@@ -1770,10 +3073,20 @@ static void WTKeyboardDidAppear(id controller, SEL selector, BOOL animated) {
 static void WTKeyboardDidDisappear(id controller, SEL selector, BOOL animated) {
     WTOriginalDidDisappear(controller, selector, animated);
     if (WTKeyboardController != controller) return;
+    WTIdleReleaseCachedRow(WTInputRoot);
     WTStopObservingSettings();
+    WTDocumentHasText = NO;
     WTLayoutEditing = NO;
+    WTStopAllKeyMotion();
+    WTAmbientSession = NO;
+    WTStopAmbient(WTInputRoot.layer);
     WTCloseKeyLayoutEditor();
-    WTPrepareClickSound(nil);
+    WTFlushPreviewCatalogOnHide();
+    // Only derived raster caches. Installed layer contents, decoded source
+    // assets and font faces stay valid if UIKit immediately reuses the view.
+    WTTrimSkinRendersOnHide();
+    [WTRenderedIconCache removeAllObjects];
+    WTPrepareClickSounds(nil);
     WTLastAppliedRoot = nil;
     WTAppearingController = nil;
     WTPreAppearanceViews = nil;
@@ -1816,6 +3129,7 @@ static void WTInstallClipboardOption(void) {
 }
 
 void WTInstallKeyboardTheme(void) {
+    WTInstallTopGap();
     WTInstallKeyLayoutEditor();
     WTOriginalKeyboardAppear = (void (*)(id, SEL, BOOL))WTReplaceMethod(
         NSClassFromString(@"WBInputViewController"), @selector(viewWillAppear:),
@@ -1826,7 +3140,7 @@ void WTInstallKeyboardTheme(void) {
     WTOriginalDidDisappear = (void (*)(id, SEL, BOOL))WTReplaceMethod(
         NSClassFromString(@"WBInputViewController"), @selector(viewDidDisappear:),
         (IMP)WTKeyboardDidDisappear, 'v', 3);
-    WTCurrent = WTReadKeyboardSettings(NULL);
+    WTSetRenderSettings(WTReadKeyboardSettings(NULL));
     WTInstallClipboardOption();
     Class controller = NSClassFromString(@"WBInputViewController");
     SEL traits = @selector(traitCollectionDidChange:);
@@ -1846,6 +3160,10 @@ void WTInstallKeyboardTheme(void) {
         NSSelectorFromString(@"updateReturnStyle"), (IMP)WTReturnStyleChanged, 'v', 2);
     WTOriginalKeyLayout = (void (*)(id, SEL))WTReplaceMethod(key, @selector(layoutSubviews),
                                                             (IMP)WTKeyLayout, 'v', 2);
+    WTOriginalHighlighted = (void (*)(UIView *, SEL, BOOL))WTReplaceMethod(key, @selector(setHighlighted:),
+                                                                         (IMP)WTKeyHighlighted, 'v', 3);
+    WTOriginalUpdateBackground = (void (*)(id, SEL))WTReplaceMethod(key, NSSelectorFromString(@"updateBackgroundColor"),
+                                                                   (IMP)WTUpdateKeyBackground, 'v', 2);
     WTOriginalBackground = (id (*)(id, SEL))WTReplaceMethod(key, NSSelectorFromString(@"backgroundColorForCurrentState"),
                                                            (IMP)WTBackground, '@', 2);
     WTOriginalKeyShadowColor = (id (*)(id, SEL))WTReplaceMethod(key, NSSelectorFromString(@"shadowColorForCurrentState"),
@@ -1917,7 +3235,8 @@ void WTInstallKeyboardTheme(void) {
                                                       (IMP)WTToolLayout, 'v', 2);
     WTCandidateViewClass = NSClassFromString(@"WBCandidateView");
     WTCandidateCellClass = NSClassFromString(@"WBCandidateCell");
-    WTOriginalSplitCandidateLayout = (void (*)(UIView *, SEL))WTReplaceMethod(NSClassFromString(@"WBSplitCandidateView"),
+    WTSplitViewClass = NSClassFromString(@"WBSplitCandidateView");
+    WTOriginalSplitCandidateLayout = (void (*)(UIView *, SEL))WTReplaceMethod(WTSplitViewClass,
         @selector(layoutSubviews), (IMP)WTSplitCandidateLayout, 'v', 2);
     WTOriginalCandidateCellLayout = (void (*)(UIView *, SEL))WTReplaceMethod(WTCandidateCellClass,
         @selector(layoutSubviews), (IMP)WTCandidateCellLayout, 'v', 2);
@@ -1936,13 +3255,66 @@ void WTInstallKeyboardTheme(void) {
     Class factory = NSClassFromString(@"WBUIFactory");
     WTOriginalLogoFactory = (UIButton *(*)(id, SEL))WTReplaceMethod(factory ? object_getClass(factory) : Nil,
         NSSelectorFromString(@"logoButton"), (IMP)WTLogoFactory, '@', 2);
+    WTOriginalBarLayout = (void (*)(UIView *, SEL))WTReplaceMethod(WTFunctionToolbarClass,
+        @selector(layoutSubviews), (IMP)WTBarLayout, 'v', 2);
+    Method barAlpha = WTFunctionToolbarClass ? class_getInstanceMethod(WTFunctionToolbarClass, @selector(setAlpha:)) : NULL;
+    if (barAlpha && !strcmp(method_getTypeEncoding(barAlpha), method_getTypeEncoding(class_getInstanceMethod(UIView.class, @selector(setAlpha:))))) {
+        WTOriginalBarAlpha = (void (*)(UIView *, SEL, CGFloat))method_getImplementation(barAlpha);
+        class_replaceMethod(WTFunctionToolbarClass, @selector(setAlpha:), (IMP)WTBarAlpha, method_getTypeEncoding(barAlpha));
+    }
     WTOriginalToolbarAppearance = (void (*)(id, SEL))WTReplaceMethod(NSClassFromString(@"WBFunctionToolBar"),
         NSSelectorFromString(@"updateButtonsAppearance"), (IMP)WTToolbarAppearance, 'v', 2);
     Class mainInput = NSClassFromString(@"WBMainInputView");
     WTOriginalInputLayout = (void (*)(id, SEL))WTReplaceMethod(mainInput,
         @selector(layoutSubviews), (IMP)WTInputLayout, 'v', 2);
+    WTOriginalTopLayout = (void (*)(UIView *, SEL))WTReplaceMethod(NSClassFromString(@"WBTopBar"),
+        @selector(layoutSubviews), (IMP)WTTopLayout, 'v', 2);
+    Class topClass = NSClassFromString(@"WBTopBar");
+    SEL pendingSel = NSSelectorFromString(@"setPendingInput:");
+    Method setPending = class_getInstanceMethod(topClass,pendingSel);
+    if (setPending && !strcmp(method_getTypeEncoding(setPending),"v24@0:8@16"))
+        WTOriginalTopPending = (void (*)(UIView *,SEL,id))WTReplaceMethod(topClass,pendingSel,(IMP)WTTopPending,'v',3);
+    SEL stateSel = NSSelectorFromString(@"updateTopBarState");
+    Method topState = class_getInstanceMethod(topClass,stateSel);
+    if (topState && !strcmp(method_getTypeEncoding(topState),"v16@0:8"))
+        WTOriginalTopState = (void (*)(UIView *,SEL))WTReplaceMethod(topClass,stateSel,(IMP)WTTopState,'v',2);
+    SEL wordsSel = NSSelectorFromString(@"setCandidateWords:focusedIndex:");
+    Method setWords = class_getInstanceMethod(topClass,wordsSel);
+    if (setWords && !strcmp(method_getTypeEncoding(setWords),"v32@0:8@16Q24"))
+        WTOriginalTopWords = (void (*)(UIView *,SEL,id,NSUInteger))WTReplaceMethod(topClass,wordsSel,(IMP)WTTopWords,'v',4);
+    WTPendingClass = NSClassFromString(@"WBPendingInputView");
+    WTOriginalPendingLayout = (void (*)(UIView *, SEL))WTReplaceMethod(WTPendingClass,
+        @selector(layoutSubviews), (IMP)WTPendingLayout, 'v', 2);
+    SEL pendingUpdate = NSSelectorFromString(@"updatePendingInput:");
+    Method pendingMethod = class_getInstanceMethod(WTPendingClass, pendingUpdate);
+    if (pendingMethod && !strcmp(method_getTypeEncoding(pendingMethod), "v24@0:8@16")) {
+        WTOriginalPendingUpdate = (void (*)(UIView *, SEL, id))method_getImplementation(pendingMethod);
+        class_replaceMethod(WTPendingClass, pendingUpdate, (IMP)WTPendingUpdate, method_getTypeEncoding(pendingMethod));
+    }
+    WTOriginalDocumentChange = (void (*)(id, SEL))WTReplaceMethod(mainInput,
+        NSSelectorFromString(@"hasDocumentTextDidChange"), (IMP)WTDocumentChange, 'v', 2);
+    Class inputController = NSClassFromString(@"WBInputViewController");
+    Method changed = class_getInstanceMethod(inputController, @selector(textDidChange:));
+    if (changed && !strcmp(method_getTypeEncoding(changed), "v24@0:8@16")) {
+        WTOriginalTextChange = (void (*)(id, SEL, id))method_getImplementation(changed);
+        class_replaceMethod(inputController, @selector(textDidChange:), (IMP)WTTextChange, method_getTypeEncoding(changed));
+    }
     WTOriginalBottomPanelAnimating = (void (*)(UIView *, SEL, BOOL))WTReplaceMethod(mainInput,
         NSSelectorFromString(@"setAnimatingBottomPanel:"), (IMP)WTBottomPanelAnimating, 'v', 3);
+    WTLog(@"按键动效 高亮回调=%d 背景回调=%d", WTOriginalHighlighted != NULL, WTOriginalUpdateBackground != NULL);
+    [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+            if (UIAccessibilityIsReduceMotionEnabled()) WTStopAllKeyMotion();
+            if ([WTCurrent[WTSkinAmbient] count]) [WTInputRoot setNeedsLayout];
+        }];
+    [NSNotificationCenter.defaultCenter addObserverForName:NSProcessInfoPowerStateDidChangeNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+            if ([WTCurrent[WTSkinAmbient] count]) [WTInputRoot setNeedsLayout];
+        }];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceTransparencyStatusDidChangeNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+            if ([WTCurrent[WTSkinGlass] count]) WTQueueAppearanceRefresh();
+        }];
     WTInstallClickSound();
     static int reloadToken, recoveryToken;
     NSString *notification = WTReloadNotificationName();
@@ -1956,6 +3328,7 @@ void WTInstallKeyboardTheme(void) {
                 WTLastAppliedRoot = nil;
                 WTPreAppearanceViews = nil;
                 WTPurgeKeyboardThemeCaches();
+                WTAmbientSession = WTVisibleKeyboardRoot() != nil;
                 WTStopObservingSettings();
                 if (WTVisibleKeyboardRoot()) WTObserveVisibleSettings();
                 WTReloadKeyboard(@"recovered", NO);

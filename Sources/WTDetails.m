@@ -1,4 +1,4 @@
-#import "WTTheme.h"
+#import "WTEditableSettings.h"
 #import "WTKeyLayout.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
@@ -19,7 +19,7 @@
     NSDictionary *stored = WTReadSettingsWithStatus(&status);
     if (![status isEqual:@"ok"]) return;
     NSMutableDictionary *settings = [self.values mutableCopy];
-    for (NSString *key in @[WTKeyLayouts, WTKeyReplacementText, WTLinkedKeyLayouts, WTKeyAppearance, WTKeySwaps,
+    for (NSString *key in @[WTKeyLayouts, WTKeyHitAreas, WTKeyReplacementText, WTLinkedKeyLayouts, WTKeyAppearance, WTKeySwaps,
                             WTKeyColorMode, WTKeyShadowMode, WTGlobalKeyShadow, WTCustomColors, @"colorHistory", @"favoriteColors"])
         settings[key] = stored[key];
     self.values = settings;
@@ -58,7 +58,7 @@
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return !self.icons && section == 2 ? @"配色与阴影可独立切换。切换后保留之前保存的设置。" : nil;
+    return !self.icons && section == 2 ? @"整体与逐键模式分别保存。逐键配色开启时，有单键覆盖的键优先使用单键值；其余沿用基础配色。切换模式不会删除已有设置。" : nil;
 }
 
 - (NSString *)colorKey:(NSIndexPath *)path {
@@ -121,7 +121,8 @@
 
 - (void)keyStyleModeChanged:(UISegmentedControl *)control {
     NSString *key = control.tag == 0 ? WTKeyColorMode : WTKeyShadowMode;
-    NSMutableDictionary *next = [WTReadSettings() mutableCopy];
+    NSMutableDictionary *next = [WTReadEditableSettings(NULL) mutableCopy];
+    if (!next) { control.selectedSegmentIndex = [self.values[key] boolValue]; WTEditReadAlert(self); return; }
     next[key] = @(control.selectedSegmentIndex == 1);
     if (self.save(next)) self.values = next;
     else control.selectedSegmentIndex = [self.values[key] boolValue];

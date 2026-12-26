@@ -12,7 +12,7 @@
 #import <objc/runtime.h>
 #import <uuid/uuid.h>
 
-NSString *const WTVersion = @"0.3.27";
+NSString *const WTVersion = @"0.5.10";
 NSString *WTReloadNotificationName(void) {
     NSString *group = WTResolvedAppGroup();
     return group ? [@"com.wetype-theme.appearance.reload." stringByAppendingString:group] : nil;

@@ -1,6 +1,7 @@
 #import "WTTheme.h"
 #import "WTAppGroupResolver.h"
 #import "WTTarget.h"
+#import "WTLogFlowPolicy.h"
 #import <notify.h>
 #import <os/log.h>
 #import <CommonCrypto/CommonHMAC.h>
@@ -17,6 +18,12 @@ static NSMutableArray<NSArray *> *WTLogBatch;
 static NSUInteger WTLogBatchBytes;
 static NSTimeInterval WTAppLogClearedAt;
 static BOOL WTLogFlushScheduled;
+static atomic_size_t WTLogQueuedBytes, WTLogIngressDropped;
+// Writer-queue only. A suspended lock owner must not stall this queue or
+// accumulate arbitrary retained records in the keyboard extension.
+static NSUInteger WTLogQueueDropped, WTLogBatchDropped, WTLogLockBlocked;
+static unsigned WTLogRetryAttempts;
+static NSTimeInterval WTLogRetryAfter;
 static atomic_llong WTDetailedUntil;
 static NSString *WTDiagnosticSession;
 static const NSUInteger WTLogLimit = 128 * 1024;
@@ -87,25 +94,89 @@ static int WTLockKeyboardLog(NSError **error) {
             withIntermediateDirectories:YES attributes:nil error:error]) return -1;
     NSURL *lock = [directory URLByAppendingPathComponent:@"clear-state"];
     int fd = open(lock.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    if (fd >= 0 && flock(fd, LOCK_EX) == 0) return fd;
+    if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0) return fd;
     int code = errno;
     if (fd >= 0) close(fd);
     if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:code userInfo:nil];
     return -1;
 }
 
+static void WTFlushLog(void);
+static void WTScheduleLogFlush(void) {
+    if (WTLogFlushScheduled) return;
+    WTLogFlushScheduled = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), WTLogQueue, ^{
+        WTLogFlushScheduled = NO;
+        WTFlushLog();
+    });
+}
+
+static void WTLogReportUnavailable(NSError *error) {
+    static NSTimeInterval last;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (last && now-last < 5) return;
+    last = now;
+    os_log_error(OS_LOG_DEFAULT, "[WeTypeTheme] shared log temporarily unavailable %{public}@:%ld",
+                 error.domain ?: @"no_app_group", (long)error.code);
+    NSString *name = WTLogUnavailableNotification();
+    if (name) notify_post(name.UTF8String);
+}
+
+static NSData *WTLogAccountingLine(void) {
+    if (!WTLogQueueDropped && !WTLogBatchDropped && !WTLogLockBlocked) return nil;
+    NSISO8601DateFormatter *date = [NSISO8601DateFormatter new];
+    NSString *line = [NSString stringWithFormat:@"%@ %@ pid=%d 日志队列保护：锁/共享目录不可用次数=%lu，入口丢弃=%lu，待写记录丢弃=%lu\n",
+        [date stringFromDate:NSDate.date], WTVersion, getpid(), (unsigned long)WTLogLockBlocked,
+        (unsigned long)WTLogQueueDropped, (unsigned long)WTLogBatchDropped];
+    return [line dataUsingEncoding:NSUTF8StringEncoding];
+}
+
 static void WTFlushLog(void) {
-    if (!WTLogBatchBytes) return;
+    WTLogQueueDropped += atomic_exchange_explicit(&WTLogIngressDropped, 0, memory_order_relaxed);
+    if (!WTLogBatchBytes && !WTLogQueueDropped && !WTLogBatchDropped && !WTLogLockBlocked) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (WTLogKeyboard && now < WTLogRetryAfter) {
+        WTScheduleLogFlush();
+        return;
+    }
     NSURL *url = WTLogURL(WTLogKeyboard);
 
     NSFileManager *files = NSFileManager.defaultManager;
     NSError *error = nil;
     int lockFD = WTLogKeyboard ? WTLockKeyboardLog(&error) : -1;
+    if (WTLogKeyboard && lockFD < 0) {
+        ++WTLogLockBlocked;
+        WTLogRetryAfter = now + .9;
+        WTLogReportUnavailable(error);
+        if (WTLogMayRetry(WTLogRetryAttempts)) {
+            ++WTLogRetryAttempts;
+            WTScheduleLogFlush();
+        }
+        // Keep the bounded batch, since none of its bytes have been written.
+        return;
+    }
+    WTLogRetryAfter = 0;
+    WTLogRetryAttempts = 0;
     NSTimeInterval cleared = WTLogKeyboard ? 0 : WTAppLogClearedAt;
     if (lockFD >= 0 && pread(lockFD, &cleared, sizeof(cleared), 0) != sizeof(cleared)) cleared = 0;
-    NSMutableData *batch = [NSMutableData dataWithCapacity:WTLogBatchBytes];
-    for (NSArray *event in WTLogBatch)
-        if ([event[0] doubleValue] > cleared) [batch appendData:event[1]];
+    NSData *accounting = WTLogAccountingLine();
+    NSMutableData *batch = [NSMutableData dataWithCapacity:WTLogBatchBytes + accounting.length];
+    NSUInteger included = 0;
+    for (NSArray *event in WTLogBatch) {
+        if ([event[0] doubleValue] <= cleared) continue;
+        NSData *entry = event[1];
+        if (!WTLogBatchFits(batch.length, entry.length + accounting.length, WTLogLimit)) {
+            ++WTLogBatchDropped;
+            continue;
+        }
+        [batch appendData:entry];
+        ++included;
+    }
+    // Reserved per-batch space in WTRecordEvent can normally fit the marker.
+    // If the marker budget changed, persist it on a subsequent flush.
+    accounting = WTLogAccountingLine();
+    BOOL savedAccounting = accounting && WTLogBatchFits(batch.length, accounting.length, WTLogLimit);
+    if (savedAccounting) [batch appendData:accounting];
     [WTLogBatch removeAllObjects];
     WTLogBatchBytes = 0;
     if (!batch.length) {
@@ -143,7 +214,10 @@ static void WTFlushLog(void) {
         NSString *name = WTLogUnavailableNotification();
         if (name) notify_post(name.UTF8String);
     }
-    if (stored) reported = NO;
+    if (stored) {
+        reported = NO;
+        if (savedAccounting) WTLogQueueDropped = WTLogBatchDropped = WTLogLockBlocked = 0;
+    } else WTLogBatchDropped += included;
 }
 
 void WTFlushDiagnostics(void) {
@@ -172,7 +246,7 @@ void WTStartDiagnostics(BOOL keyboard) {
         static int token;
         uint32_t status = notify_register_dispatch(unavailable.UTF8String,
             &token, dispatch_get_main_queue(), ^(__unused int deliveredToken) {
-                WTLog(@"键盘报告无法写入共享日志，请查看设备控制台");
+                 WTLog(@"键盘共享日志暂时不可写，可能尚有未写记录；请稍后重试导出或查看设备控制台");
             });
         if (status != NOTIFY_STATUS_OK) WTLog(@"诊断监听状态=%u", status);
     }
@@ -186,26 +260,40 @@ void WTStartDiagnostics(BOOL keyboard) {
 static void WTRecordEvent(NSString *event) {
     os_log(OS_LOG_DEFAULT, "[WeTypeTheme %{public}@] %{public}@", WTVersion, event);
     if (!WTLogQueue) return;
+    size_t cost = WTLogIngressCost(event.length);
+    if (!WTLogReserveIngress(&WTLogQueuedBytes, cost)) {
+        if (!atomic_fetch_add_explicit(&WTLogIngressDropped, 1, memory_order_relaxed)) {
+            // Emit at most one immediate notice per unreported overflow
+            // episode, even if this process is terminated before disk recovery.
+            os_log_error(OS_LOG_DEFAULT, "[WeTypeTheme] diagnostic queue at capacity; records are counted as dropped");
+            dispatch_async(WTLogQueue, ^{ WTScheduleLogFlush(); });
+        }
+        return;
+    }
 
     NSDate *time = [NSDate date];
     NSTimeInterval uptime = NSProcessInfo.processInfo.systemUptime;
     dispatch_async(WTLogQueue, ^{
+        atomic_fetch_sub_explicit(&WTLogQueuedBytes, cost, memory_order_relaxed);
         static NSISO8601DateFormatter *dateFormatter;
         if (!dateFormatter) dateFormatter = [NSISO8601DateFormatter new];
         NSString *line = [NSString stringWithFormat:@"%@ %@ pid=%d uptime=%.3f %@\n",
                           [dateFormatter stringFromDate:time], WTVersion, getpid(), uptime, event];
         NSData *entry = [line dataUsingEncoding:NSUTF8StringEncoding];
-        if (!entry.length || entry.length > WTLogLimit) return;
-        if (WTLogBatchBytes + entry.length > WTLogLimit) WTFlushLog();
+        // Keep a small margin for the diagnostic accounting line. Under a
+        // stalled writer discard oldest records rather than losing recent context.
+        NSUInteger budget = WTLogLimit - 512;
+        if (!entry.length || entry.length > budget) { ++WTLogBatchDropped; WTScheduleLogFlush(); return; }
+        if (!WTLogBatchFits(WTLogBatchBytes, entry.length, budget)) WTFlushLog();
+        while (!WTLogBatchFits(WTLogBatchBytes, entry.length, budget) && WTLogBatch.count) {
+            WTLogBatchBytes -= [WTLogBatch.firstObject[1] length];
+            [WTLogBatch removeObjectAtIndex:0];
+            ++WTLogBatchDropped;
+        }
         [WTLogBatch addObject:@[@(time.timeIntervalSince1970), entry]];
         WTLogBatchBytes += entry.length;
         if (WTLogBatchBytes >= 8192) WTFlushLog();
-        if (WTLogFlushScheduled) return;
-        WTLogFlushScheduled = YES;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), WTLogQueue, ^{
-            WTLogFlushScheduled = NO;
-            WTFlushLog();
-        });
+        WTScheduleLogFlush();
     });
 }
 
@@ -230,13 +318,20 @@ void WTTrace(NSString *format, ...) {
 static NSError *WTClearLogFiles(void) {
     NSError *error = nil;
     int fd = WTLockKeyboardLog(&error);
-    if (fd < 0) return error ?: [NSError errorWithDomain:@"WeTypeTheme" code:1
-        userInfo:@{NSLocalizedDescriptionKey:@"当前无法打开共享日志目录。"}];
+    if (fd < 0) {
+        if ([error.domain isEqual:NSPOSIXErrorDomain] && (error.code == EWOULDBLOCK || error.code == EAGAIN))
+            return [NSError errorWithDomain:@"WeTypeTheme" code:2
+                userInfo:@{NSLocalizedDescriptionKey:@"键盘暂时正在写入共享日志，请稍后再试。"}];
+        return error ?: [NSError errorWithDomain:@"WeTypeTheme" code:1
+            userInfo:@{NSLocalizedDescriptionKey:@"当前无法打开共享日志目录。"}];
+    }
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
     if (pwrite(fd, &now, sizeof(now), 0) == sizeof(now)) {
         WTAppLogClearedAt = now;
         [WTLogBatch removeAllObjects];
         WTLogBatchBytes = 0;
+        WTLogQueueDropped = WTLogBatchDropped = WTLogLockBlocked = 0;
+        atomic_exchange_explicit(&WTLogIngressDropped, 0, memory_order_relaxed);
         for (NSNumber *keyboard in @[@NO, @YES]) {
             NSURL *url = WTLogURL(keyboard.boolValue);
             for (NSURL *file in @[url, WTPreviousLogURL(url)]) {

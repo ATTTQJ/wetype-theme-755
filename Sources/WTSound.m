@@ -2,46 +2,79 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <objc/runtime.h>
 #import <string.h>
+#import <stdatomic.h>
 
-static NSURL *WTLoadedSoundURL;
+// Share IDs across categories and reloads. The feedback path never opens files.
+static NSDictionary<NSURL *, NSNumber *> *WTLoadedSounds;
+static NSDictionary<NSString *, NSNumber *> *WTGroupSounds;
 static SystemSoundID WTClickSound;
+static __weak UIView *WTPendingView;
+static NSString *WTPendingGroup;
+static CFTimeInterval WTPendingUntil;
 static void (*WTOriginalFeedback)(id, SEL, NSUInteger, NSUInteger);
 
-void WTPrepareClickSound(NSDictionary *asset) {
+static NSNumber *WTLoadClick(NSDictionary *asset, NSMutableDictionary *loaded) {
     NSURL *url = WTAssetURL(asset);
-    if (url == WTLoadedSoundURL || [url isEqual:WTLoadedSoundURL]) return;
-    if (WTClickSound) AudioServicesDisposeSystemSoundID(WTClickSound);
-    WTClickSound = 0;
-    WTLoadedSoundURL = nil;
-    if (!url) return;
-
+    if (!url) return nil;
+    NSNumber *cached = loaded[url] ?: WTLoadedSounds[url];
+    if (cached) {
+        loaded[url] = cached;
+        return cached;
+    }
     SystemSoundID sound = 0;
-    OSStatus result = AudioServicesCreateSystemSoundID((__bridge CFURLRef)url, &sound);
-    if (result != noErr || !sound) {
-        WTLog(@"自定义音效加载失败 状态=%d", (int)result);
-        return;
-    }
-    UInt32 respectSoundPreferences = 1;
-    result = AudioServicesSetProperty(kAudioServicesPropertyIsUISound, sizeof(sound), &sound,
-                                      sizeof(respectSoundPreferences), &respectSoundPreferences);
-    if (result != noErr) {
+    OSStatus status = AudioServicesCreateSystemSoundID((__bridge CFURLRef)url, &sound);
+    if (status == noErr && sound) {
+        UInt32 respect = 1;
+        status = AudioServicesSetProperty(kAudioServicesPropertyIsUISound, sizeof(sound), &sound, sizeof(respect), &respect);
+        if (status == noErr) return loaded[url] = @(sound);
         AudioServicesDisposeSystemSoundID(sound);
-        WTLog(@"自定义音效设置失败 状态=%d", (int)result);
+    }
+    WTLog(@"自定义音效加载失败 状态=%d", (int)status);
+    return nil;
+}
+
+void WTPrepareClickSounds(NSDictionary *settings) {
+    WTPendingView = nil;
+    WTPendingGroup = nil;
+    if (![settings[WTAudioAsset] count] && ![settings[WTAudioGroups] count]) {
+        // Native-only, no full access or keyboard dismissal: don't allocate
+        // empty maps or retain IDs. Shared category IDs appear once per URL.
+        for (NSNumber *sound in WTLoadedSounds.objectEnumerator)
+            AudioServicesDisposeSystemSoundID(sound.unsignedIntValue);
+        WTClickSound = 0;
+        WTGroupSounds = nil;
+        WTLoadedSounds = nil;
         return;
     }
-    WTLoadedSoundURL = url;
-    WTClickSound = sound;
-    WTLog(@"自定义音效已就绪");
+    NSMutableDictionary *loaded = [NSMutableDictionary new], *groups = [NSMutableDictionary new];
+    WTClickSound = WTLoadClick(settings[WTAudioAsset], loaded).unsignedIntValue;
+    for (NSString *key in settings[WTAudioGroups])
+        groups[key] = WTLoadClick(settings[WTAudioGroups][key], loaded);
+    for (NSURL *url in WTLoadedSounds)
+        if (!loaded[url]) AudioServicesDisposeSystemSoundID(WTLoadedSounds[url].unsignedIntValue);
+    WTLoadedSounds = [loaded copy];
+    WTGroupSounds = [groups copy];
+}
+
+BOOL WTUsesClickGroups(void) { return WTGroupSounds.count != 0; }
+
+void WTNoteClickKey(UIView *view, NSString *key, BOOL down) {
+    if (!WTGroupSounds.count || !NSThread.isMainThread) return;
+    if (!down && view != WTPendingView) return;
+    WTPendingView = down ? view : nil;
+    WTPendingGroup = down ? WTClickGroupForKey(key) : nil;
+    WTPendingUntil = CACurrentMediaTime() + .12;
 }
 
 BOOL WTPreviewClickSound(NSDictionary *asset) {
-    WTPrepareClickSound(asset);
+    if (!asset) return NO;
+    WTPrepareClickSounds(@{WTAudioAsset:asset});
     if (!WTClickSound) return NO;
     AudioServicesPlaySystemSound(WTClickSound);
     return YES;
 }
 
-static BOOL WTFeedbackNeedsPrepare;
+static atomic_bool WTFeedbackNeedsPrepare;
 static void (*WTOriginalCleanHaptics)(id, SEL);
 
 static void (*WTOriginalRecreateEngine)(id, SEL, id);
@@ -54,7 +87,7 @@ static void WTRecreateHapticEngine(id engine, SEL selector, id cause) {
 
 static void WTCleanHaptics(id generator, SEL selector) {
     WTOriginalCleanHaptics(generator, selector);
-    @synchronized (generator) { WTFeedbackNeedsPrepare = YES; }
+    atomic_store_explicit(&WTFeedbackNeedsPrepare, true, memory_order_release);
     WTTrace(@"原生触感播放器已清理");
 }
 
@@ -63,11 +96,7 @@ static void WTClickFeedback(id generator, SEL selector, NSUInteger type, NSUInte
     const NSUInteger sound = 1u << 1;
     if (NSThread.isMainThread) {
         if (options & 1u) {
-            BOOL prepare;
-            @synchronized (generator) {
-                prepare = WTFeedbackNeedsPrepare;
-                WTFeedbackNeedsPrepare = NO;
-            }
+            BOOL prepare = atomic_exchange_explicit(&WTFeedbackNeedsPrepare, false, memory_order_acq_rel);
             if (prepare) {
                 SEL apply = NSSelectorFromString(@"applySettings");
                 Method method = class_getInstanceMethod(object_getClass(generator), apply);
@@ -84,15 +113,24 @@ static void WTClickFeedback(id generator, SEL selector, NSUInteger type, NSUInte
             if ((now - lastTime >= 10 || lastOptions != (NSInteger)options) && now - lastTime >= 1) {
                 lastOptions = (NSInteger)options;
                 lastTime = now;
-                WTTrace(@"按键反馈请求 震动=%d 声音=%d 自定义声音=%d", !!(options & 1u), !!(options & sound), WTClickSound != 0);
+                WTTrace(@"按键反馈请求 震动=%d 声音=%d 自定义声音=%d", !!(options & 1u), !!(options & sound), WTClickSound != 0 || WTUsesClickGroups());
             }
         }
     }
-    if (NSThread.isMainThread && (options & sound) && type <= 2 && WTClickSound) {
-        AudioServicesPlaySystemSound(WTClickSound);
-        options &= ~sound;
+    SystemSoundID selected = 0;
+    if (NSThread.isMainThread && type <= 2 && (options & sound)) {
+        selected = WTClickSound;
+        if (WTPendingGroup && WTPendingView && CACurrentMediaTime() <= WTPendingUntil)
+            selected = WTGroupSounds[WTPendingGroup].unsignedIntValue ?: selected;
+        WTPendingView = nil;
+        WTPendingGroup = nil;
+        if (selected) {
+            options &= ~sound;
+        }
     }
     WTOriginalFeedback(generator, selector, type, options);
+    // Native tactile feedback does not wait behind an optional custom click.
+    if (selected) AudioServicesPlaySystemSound(selected);
 }
 
 void WTInstallClickSound(void) {

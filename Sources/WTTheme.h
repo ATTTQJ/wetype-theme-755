@@ -63,7 +63,9 @@ FOUNDATION_EXPORT NSArray<NSDictionary *> *WTAssetLibrary(NSDictionary *settings
 FOUNDATION_EXPORT UITableViewController *WTAssetSettingsController(WTAssetKind kind, NSDictionary *settings,
     BOOL (^save)(NSDictionary *values));
 FOUNDATION_EXPORT BOOL WTPreviewClickSound(NSDictionary *asset);
-FOUNDATION_EXPORT void WTPrepareClickSound(NSDictionary *asset);
+FOUNDATION_EXPORT void WTPrepareClickSounds(NSDictionary *settings);
+FOUNDATION_EXPORT BOOL WTUsesClickGroups(void);
+FOUNDATION_EXPORT void WTNoteClickKey(UIView *view, NSString *key, BOOL down);
 FOUNDATION_EXPORT void WTInstallClickSound(void);
 FOUNDATION_EXPORT NSArray<NSArray<NSString *> *> *WTIconSlots(void);
 FOUNDATION_EXPORT NSString *WTAcknowledgementName(NSString *revision);

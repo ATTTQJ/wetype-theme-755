@@ -1,5 +1,6 @@
-#import "WTTheme.h"
+#import "WTEditableSettings.h"
 #import "WTKeyLayout.h"
+#import "WTTopGapSettings.h"
 #import <math.h>
 #import <notify.h>
 #import <objc/runtime.h>
@@ -229,7 +230,8 @@
 - (void)replaceKeyText:(NSDictionary *)selection {
     [(WTSettingsNavigationController *)self.navigationController hideKeyboardPreview];
     NSString *panel = selection[@"panel"], *key = selection[@"key"];
-    NSDictionary *values = WTReadSettings();
+    NSDictionary *values = WTReadEditableSettings(NULL);
+    if (!values) { WTEditReadAlert(self); return; }
     UIAlertController *editor = [UIAlertController alertControllerWithTitle:selection[@"caption"]
         message:@"输入字符、表情或短语。清空后保存可恢复原按键动作。" preferredStyle:UIAlertControllerStyleAlert];
     [editor addTextFieldWithConfigurationHandler:^(UITextField *field) {
@@ -241,7 +243,8 @@
     __weak WTKeyLayoutPage *weakPage = self;
     [editor addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         NSString *text = weakEditor.textFields.firstObject.text ?: @"";
-        NSMutableDictionary *settings = [WTReadSettings() mutableCopy];
+        NSMutableDictionary *settings = [WTReadEditableSettings(NULL) mutableCopy];
+        if (!settings || (values[WTRevision] && !settings[WTRevision])) { WTEditReadAlert(weakPage); return; }
         NSMutableDictionary *panels = [settings[WTKeyReplacementText] mutableCopy];
         NSMutableDictionary *keys = [panels[panel] mutableCopy] ?: [NSMutableDictionary new];
         if (text.length) keys[key] = text;
@@ -279,24 +282,46 @@
 
 @end
 
-typedef NS_ENUM(NSInteger, WTSettingsSection) {
-    WTSettingsSectionTheme,
-    WTSettingsSectionKeys,
-    WTSettingsSectionBars,
-    WTSettingsSectionAssets,
-    WTSettingsSectionReload,
-    WTSettingsSectionReset,
-    WTSettingsSectionCount,
+// One stable route per feature. Both table presentation and navigation use this catalog.
+typedef NS_ENUM(NSInteger, WTSettingsRoute) {
+    WTMenuEnable, WTMenuSkin, WTMenuPalette, WTMenuColors, WTMenuFunctionColors, WTMenuFavorites,
+    WTMenuRadius, WTMenuGap, WTMenuLayout, WTMenuReturn, WTMenuSpace, WTMenuClipboard,
+    WTMenuIdle, WTMenuCandidate, WTMenuToolbar, WTMenuFont, WTMenuGlyphs, WTMenuIcons, WTMenuAudio,
+    WTMenuSystemGap, WTMenuAuto, WTMenuReload, WTMenuReopen, WTMenuLog, WTMenuStatus, WTMenuBackup, WTMenuReset
 };
 
-@interface WTSettingsController : UITableViewController <UIAdaptivePresentationControllerDelegate>
+static NSArray<NSArray<NSNumber *> *> *WTMenuGroups(void) {
+    static NSArray *groups; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        groups = @[
+            @[@(WTMenuEnable), @(WTMenuSkin)],
+            @[@(WTMenuPalette), @(WTMenuColors), @(WTMenuFunctionColors), @(WTMenuRadius), @(WTMenuGap), @(WTMenuFavorites)],
+            @[@(WTMenuLayout), @(WTMenuReturn), @(WTMenuSpace)],
+            @[@(WTMenuIdle), @(WTMenuCandidate), @(WTMenuToolbar), @(WTMenuClipboard)],
+            @[@(WTMenuFont), @(WTMenuGlyphs), @(WTMenuIcons), @(WTMenuAudio)],
+            @[@(WTMenuSystemGap)],
+            @[@(WTMenuAuto), @(WTMenuReload), @(WTMenuReopen), @(WTMenuLog), @(WTMenuStatus)],
+            @[@(WTMenuBackup), @(WTMenuReset)]
+        ];
+    });
+    return groups;
+}
+
+static NSString *WTMenuTitle(WTSettingsRoute route) {
+    return @[@"启用主题", @"皮肤库与草稿", @"配色预设", @"全局与逐键配色、阴影", @"功能键配色", @"颜色收藏",
+        @"键帽圆角", @"键帽间距", @"键位、热区与动作替换", @"回车键显示", @"空格键内容", @"展开一天前的剪贴板",
+        @"空闲时常驻候选栏", @"候选栏与选词外观", @"工具栏与 Logo 外观", @"键盘字体", @"键帽字号", @"键帽图标", @"按键音",
+        @"键盘顶部额外留白", @"保存后自动重载", @"立即重载键盘", @"重新唤起试打键盘", @"诊断日志", @"状态", @"完整备份与恢复", @"恢复默认设置"][route];
+}
+
+static WTSettingsRoute WTMenuRoute(NSIndexPath *path) { return [WTMenuGroups()[path.section][path.row] integerValue]; }
+
+@interface WTSettingsController : UITableViewController
 @property(nonatomic, strong) NSMutableDictionary *values;
 @property(nonatomic, copy) NSDictionary *savedValues;
-@property(nonatomic, weak) UIButton *entryButton;
 @property(nonatomic, copy) NSString *reloadMessage;
 @property(nonatomic) int acknowledgementToken;
 @property(nonatomic, copy) NSString *waitingRevision;
-@property(nonatomic, strong) NSTimer *shapeSaveTimer;
 @end
 
 @implementation WTSettingsController
@@ -304,8 +329,8 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 - (instancetype)init {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
     if (self) {
-        _savedValues = WTReadSettings();
-        _values = [_savedValues mutableCopy];
+        _savedValues = WTReadEditableSettings(NULL);
+        _values = [(_savedValues ?: WTDefaults()) mutableCopy];
         _acknowledgementToken = NOTIFY_TOKEN_INVALID;
         _reloadMessage = @"点左上角的键盘按钮试打。";
     }
@@ -314,7 +339,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"键盘外观";
+    self.title = @"键盘插件设置";
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                                                      target:self action:@selector(close)];
@@ -322,12 +347,12 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    if (!self.shapeSaveTimer) {
-        NSString *status = nil;
-        NSDictionary *current = WTReadSettingsWithStatus(&status);
-        if (![status isEqual:@"ok"]) return;
+    NSString *status = nil;
+    NSDictionary *current = WTReadSettingsWithStatus(&status);
+    if ([status isEqual:@"ok"] || (!self.savedValues[WTRevision] && [status isEqual:@"read_failed NSCocoaErrorDomain:260"])) {
         self.savedValues = current;
         self.values = [current mutableCopy];
+        [self.tableView reloadData];
     }
 }
 
@@ -341,27 +366,20 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 
 - (void)close {
     [self.settingsNavigation hideKeyboardPreview];
-    UIButton *entry = self.entryButton;
-    [self dismissViewControllerAnimated:YES completion:^{ entry.hidden = NO; }];
+    [self dismissViewControllerAnimated:YES completion:nil];
 }
 
-- (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController {
-    self.entryButton.hidden = NO;
-}
-
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return WTSettingsSectionCount; }
-
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@5, @5, @3, @4, @5, @2][section] integerValue];
-}
-
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return WTMenuGroups().count; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return WTMenuGroups()[section].count; }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @[@"主题与配色", @"键位与布局", @"工具栏与候选", @"字体、图标与声音", @"试打与诊断", @"备份与重置"][section];
+    return @[@"皮肤方案", @"当前外观 · 直接生效", @"键位与输入动作", @"候选与工具栏", @"字体、图标与声音",
+             @"系统适配", @"试打与诊断", @"数据管理"][section];
 }
-
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == WTSettingsSectionTheme && !WTStoreAvailable()) return @"当前签名缺少可用的主题共享容器。";
-    if (section == WTSettingsSectionReload) return @"重新唤起会关闭并打开试打键盘。要让主程序和键盘扩展都从头启动，请重启 iPhone。";
+    if (!section) return WTStoreAvailable() ? @"皮肤库中编辑的是草稿，点「应用」才会替换当前外观。" : @"当前签名缺少可用的主题共享容器。";
+    if (section == 3) return @"开启常驻候选后，无正在输入的拼音时也优先显示原生联想；无联想时显示常用词，可左右滑动；关闭常驻候选可恢复工具栏。";
+    if (section == 5) return @"独立于皮肤。切换皮肤不会覆盖这些设置。";
+    if (section == 6) return @"重新唤起只关闭并重新打开试打键盘，不重启主程序。";
     return nil;
 }
 
@@ -385,23 +403,15 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
     cell.textLabel.adjustsFontForContentSizeCategory = YES;
     cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
-    if (path.section == WTSettingsSectionTheme) {
-        cell.textLabel.text = @[@"启用主题", @"配色预设", @"键盘配色与阴影", @"功能键配色", @"颜色收藏"][path.row];
-        if (path.row == 0) {
-            cell.accessoryView = [self switchForKey:WTEnabled title:cell.textLabel.text];
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        } else {
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-            if (path.row == 1) cell.detailTextLabel.text = [self optionsForKey:WTPalette][[self.values[WTPalette] integerValue]];
-        }
-    } else if (path.section == WTSettingsSectionKeys && path.row < 2) {
-        NSString *key = path.row == 0 ? WTRadius : WTGap;
-        NSString *title = path.row == 0 ? @"键帽圆角" : @"键帽间距";
+    WTSettingsRoute route = WTMenuRoute(path);
+    NSString *title = WTMenuTitle(route);
+    if (route == WTMenuRadius || route == WTMenuGap) {
+        NSString *key = route == WTMenuRadius ? WTRadius : WTGap;
         UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 116, 44)];
         slider.accessibilityLabel = title;
-        slider.tag = path.row;
+        slider.tag = route == WTMenuRadius ? 0 : 1;
         slider.minimumValue = 0;
-        slider.maximumValue = path.row == 0 ? 14 : 3;
+        slider.maximumValue = route == WTMenuRadius ? 14 : 3;
         slider.value = [self.values[key] floatValue];
         slider.continuous = YES;
         slider.enabled = WTStoreAvailable();
@@ -416,7 +426,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
         UIButton *reset = [UIButton buttonWithType:UIButtonTypeSystem];
         [reset setTitle:@"重置" forState:UIControlStateNormal];
         reset.accessibilityLabel = [NSString stringWithFormat:@"重置%@为 %@ pt", title, WTDefaults()[key]];
-        reset.tag = path.row;
+        reset.tag = route == WTMenuRadius ? 0 : 1;
         reset.enabled = WTStoreAvailable();
         [reset.widthAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
         [reset.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
@@ -430,7 +440,8 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
         accessory.spacing = 6;
         [slider addTarget:self action:@selector(sliderChanged:) forControlEvents:UIControlEventValueChanged];
         [slider addTarget:self action:@selector(sliderFinished:) forControlEvents:
-            (UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
+            (UIControlEventTouchUpInside | UIControlEventTouchUpOutside)];
+        [slider addTarget:self action:@selector(cancelShape:) forControlEvents:UIControlEventTouchCancel];
         UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[label, accessory]];
         stack.axis = UILayoutConstraintAxisVertical;
         stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -443,54 +454,44 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
             [stack.bottomAnchor constraintEqualToAnchor:margins.bottomAnchor]
         ]];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    } else if (path.section == WTSettingsSectionKeys) {
-        cell.textLabel.text = @[@"按键布局", @"回车键", @"空格键内容"][path.row - 2];
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    } else if (path.section == WTSettingsSectionBars) {
-        if (path.row == 2) {
-            cell.textLabel.text = @"一天前的剪贴板不折叠";
-            cell.textLabel.numberOfLines = 0;
-            cell.accessoryView = [self switchForKey:WTExpandClipboard title:cell.textLabel.text];
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        } else {
-            cell.textLabel.text = path.row == 0 ? @"工具栏与 Logo" : @"候选字与候选栏";
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        }
-    } else if (path.section == WTSettingsSectionAssets) {
-        cell.textLabel.text = @[@"键盘字体", @"键帽字号", @"键帽图标", @"按键音"][path.row];
-        if (path.row == 0) cell.detailTextLabel.text = self.values[WTFontAsset][@"name"] ?:
-            [self optionsForKey:WTFont][[self.values[WTFont] integerValue]];
-        if (path.row == 3) cell.detailTextLabel.text = self.values[WTAudioAsset][@"name"] ?: @"输入法原声";
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    } else if (path.section == WTSettingsSectionReload) {
-        if (path.row == 4) {
-            cell.textLabel.text = self.reloadMessage;
-            cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-            cell.textLabel.textColor = UIColor.secondaryLabelColor;
-            cell.textLabel.numberOfLines = 0;
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-            return cell;
-        }
-        cell.textLabel.text = @[@"保存后自动重载", @"立即重载键盘", @"重新唤起键盘", @"诊断日志"][path.row];
-        if (path.row == 0) {
-            cell.accessoryView = [self switchForKey:WTAutoReload title:cell.textLabel.text];
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        } else if (path.row == 3) {
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else {
-            cell.textLabel.textColor = UIColor.linkColor;
-        }
+        return cell;
+    }
+    cell.textLabel.text = title;
+    cell.textLabel.numberOfLines = 2;
+    if (route == WTMenuStatus) {
+        cell.textLabel.text = self.reloadMessage;
+        cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+        cell.textLabel.textColor = UIColor.secondaryLabelColor;
+        cell.textLabel.numberOfLines = 0;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    } else if (route == WTMenuEnable || route == WTMenuAuto || route == WTMenuClipboard || route == WTMenuIdle) {
+        if (route == WTMenuIdle) {
+            UISwitch *toggle = [UISwitch new];
+            toggle.on = [self.values[WTSkinRegions][@"toolbar"][@"idle"] boolValue];
+            toggle.enabled = WTStoreAvailable(); toggle.accessibilityLabel = title;
+            [toggle addTarget:self action:@selector(toggleIdle:) forControlEvents:UIControlEventValueChanged];
+            cell.accessoryView = toggle;
+        } else cell.accessoryView = [self switchForKey:route == WTMenuEnable ? WTEnabled : route == WTMenuAuto ? WTAutoReload : WTExpandClipboard title:title];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    } else if (route == WTMenuReload || route == WTMenuReopen || route == WTMenuReset) {
+        cell.textLabel.textColor = route == WTMenuReset ? UIColor.systemRedColor : UIColor.linkColor;
     } else {
-        cell.textLabel.text = path.row == 0 ? @"配置备份与恢复" : @"恢复默认设置";
-        if (path.row == 0) cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        else cell.textLabel.textColor = UIColor.systemRedColor;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        if (route == WTMenuSkin) cell.imageView.image = [UIImage systemImageNamed:@"paintpalette"];
+        if (route == WTMenuPalette) cell.detailTextLabel.text = [self optionsForKey:WTPalette][[self.values[WTPalette] integerValue]];
+        if (route == WTMenuFont) cell.detailTextLabel.text = self.values[WTFontAsset][@"name"] ?: [self optionsForKey:WTFont][[self.values[WTFont] integerValue]];
+        if (route == WTMenuAudio) {
+            NSUInteger count = [self.values[WTAudioGroups] count];
+            cell.detailTextLabel.text = count ? [NSString stringWithFormat:@"已自定义 %lu 类", (unsigned long)count] : self.values[WTAudioAsset][@"name"] ?: @"输入法原声";
+        }
     }
     return cell;
 }
 
 - (void)showError:(NSString *)title error:(NSError *)error {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
-                                           message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
+    if (!self.viewIfLoaded.window || self.presentedViewController || self.isBeingDismissed || self.navigationController.isBeingDismissed) return;
+    NSString *reason = error.localizedDescription ?: self.reloadMessage ?: @"未写入更改，请重新打开设置后重试。";
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:reason preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -501,9 +502,11 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 
 - (void)updateReloadMessage:(NSString *)message {
     self.reloadMessage = message;
-    NSIndexPath *path = [NSIndexPath indexPathForRow:4 inSection:WTSettingsSectionReload];
-    if ([self.tableView cellForRowAtIndexPath:path])
-        [self.tableView reloadRowsAtIndexPaths:@[path] withRowAnimation:UITableViewRowAnimationNone];
+    for (NSIndexPath *path in self.tableView.indexPathsForVisibleRows)
+        if (WTMenuRoute(path) == WTMenuStatus) {
+            [self.tableView reloadRowsAtIndexPaths:@[path] withRowAnimation:UITableViewRowAnimationNone];
+            break;
+        }
 }
 
 - (void)stopWaiting {
@@ -534,6 +537,16 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 }
 
 - (BOOL)persist:(NSDictionary *)next requestReload:(BOOL)request {
+    NSDictionary *live = WTReadEditableSettings(NULL);
+    NSString *knownRevision = self.savedValues[WTRevision], *currentRevision = live[WTRevision];
+    BOOL changed = (knownRevision || currentRevision) && ![knownRevision isEqual:currentRevision] &&
+                   ![next[WTRevision] isEqual:currentRevision];
+    if (!self.savedValues || !live || !next || changed) {
+        self.values = [(self.savedValues ?: WTDefaults()) mutableCopy];
+        [self updateReloadMessage:changed ? @"其他页面已修改配置，未覆盖；请重新打开设置。" : @"无法确认当前配置，未写入更改。"];
+        [self reloadControls];
+        return NO;
+    }
     [self stopWaiting];
     NSMutableDictionary *snapshot = [next mutableCopy];
     NSString *revision = NSUUID.UUID.UUIDString;
@@ -577,11 +590,17 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 }
 
 - (BOOL)save:(NSDictionary *)next {
-    [self.shapeSaveTimer invalidate];
-    self.shapeSaveTimer = nil;
     BOOL success = [self persist:next requestReload:[next[WTAutoReload] boolValue]];
     if (success) [self reloadControls];
     return success;
+}
+
+- (void)toggleIdle:(UISwitch *)sender {
+    NSMutableDictionary *regions = [self.values[WTSkinRegions] mutableCopy] ?: [NSMutableDictionary new];
+    NSMutableDictionary *toolbar = [regions[@"toolbar"] mutableCopy] ?: [NSMutableDictionary new];
+    toolbar[@"idle"] = sender.on ? @YES : nil;
+    regions[@"toolbar"] = toolbar.count ? [toolbar copy] : nil;
+    [self setValue:[regions copy] forThemeKey:WTSkinRegions];
 }
 
 - (void)resetShape:(UIButton *)sender {
@@ -589,7 +608,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
     [self setValue:WTDefaults()[key] forThemeKey:key];
 }
 
-- (void)setValue:(NSNumber *)value forThemeKey:(NSString *)key {
+- (void)setValue:(id)value forThemeKey:(NSString *)key {
     NSMutableDictionary *next = [self.values mutableCopy];
     next[key] = value;
     if ([key isEqualToString:WTFont]) next[WTFontAsset] = @{};
@@ -605,15 +624,6 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
     float value = roundf(sender.value);
     if ([self.values[key] floatValue] != value) {
         self.values[key] = @(value);
-        if (sender.tracking && [self.values[WTAutoReload] boolValue] && !self.shapeSaveTimer) {
-            __weak WTSettingsController *weakSelf = self;
-            self.shapeSaveTimer = [NSTimer timerWithTimeInterval:0.12 repeats:NO block:^(__unused NSTimer *timer) {
-                WTSettingsController *owner = weakSelf;
-                owner.shapeSaveTimer = nil;
-                [owner persist:owner.values requestReload:YES];
-            }];
-            [NSRunLoop.mainRunLoop addTimer:self.shapeSaveTimer forMode:NSRunLoopCommonModes];
-        }
     }
     UILabel *number = [sender.superview viewWithTag:112];
     number.text = [NSString stringWithFormat:@"%.0f pt", value];
@@ -621,8 +631,16 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
     if (!sender.tracking) [self sliderFinished:sender];
 }
 
+- (void)cancelShape:(UISlider *)sender {
+    NSString *key = sender.tag == 0 ? WTRadius : WTGap;
+    self.values[key] = self.savedValues[key] ?: WTDefaults()[key];
+    [self reloadControls];
+}
+
 - (void)sliderFinished:(UISlider *)sender {
-    [self setValue:@(roundf(sender.value)) forThemeKey:sender.tag == 0 ? WTRadius : WTGap];
+    NSString *key = sender.tag == 0 ? WTRadius : WTGap;
+    NSNumber *finished = @(roundf(sender.value));
+    if (![self.savedValues[key] isEqual:finished]) [self setValue:finished forThemeKey:key];
 }
 
 - (void)choosePreset:(NSString *)key from:(UITableViewCell *)cell {
@@ -642,8 +660,6 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 }
 
 - (void)reopenKeyboard {
-    [self.shapeSaveTimer invalidate];
-    self.shapeSaveTimer = nil;
     if (WTStoreAvailable() && ![self persist:self.values requestReload:YES]) return;
     [self.settingsNavigation hideKeyboardPreview];
     WTLog(@"试打框请求重新唤起键盘");
@@ -659,13 +675,27 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
     [tableView deselectRowAtIndexPath:path animated:YES];
-    if (path.section == WTSettingsSectionReload && path.row == 3) {
+    WTSettingsRoute route = WTMenuRoute(path);
+    if (route == WTMenuLog) {
         [self.settingsNavigation hideKeyboardPreview];
         [self.navigationController pushViewController:WTDiagnosticsController() animated:YES];
         return;
     }
-    if (path.section == WTSettingsSectionReload && path.row == 2) {
+    if (route == WTMenuReopen) {
         [self reopenKeyboard];
+        return;
+    }
+    if (route == WTMenuSkin) {
+        __weak WTSettingsController *owner = self;
+        UIViewController *library = WTSkinLibraryController(^BOOL(NSDictionary *values) {
+            WTSettingsController *controller = owner;
+            // A missing file is only a valid baseline on a fresh installation.
+            if (!controller || (controller.savedValues[WTRevision] && !values[WTRevision])) return NO;
+            if (![controller persist:values requestReload:YES]) return NO;
+            [controller reloadControls];
+            return YES;
+        });
+        [self.navigationController pushViewController:library animated:YES];
         return;
     }
     if (!WTStoreAvailable()) return;
@@ -673,137 +703,38 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
     BOOL (^save)(NSDictionary *) = ^BOOL(NSDictionary *values) { return [weakSelf save:values]; };
     UITableViewCell *cell = [tableView cellForRowAtIndexPath:path];
     UIViewController *detail = nil;
-    if (path.section == WTSettingsSectionReset && path.row == 0) {
+    if (route == WTMenuBackup) {
         detail = WTBackupController(self.values, save);
-    } else if (path.section == WTSettingsSectionReset) {
+    } else if (route == WTMenuReset) {
         NSMutableDictionary *defaults = [WTDefaults() mutableCopy];
         defaults[@"favoriteColors"] = self.values[@"favoriteColors"] ?: @[];
         defaults[@"colorHistory"] = self.values[@"colorHistory"] ?: @{};
         defaults[WTFontLibrary] = WTAssetLibrary(self.values, WTAssetFont);
         defaults[WTAudioLibrary] = WTAssetLibrary(self.values, WTAssetAudio);
         if (![self save:defaults]) [self showError:@"恢复失败" error:nil];
-    } else if (path.section == WTSettingsSectionReload && path.row == 1) {
-        [self persist:self.values requestReload:YES];
-    } else if (path.section == WTSettingsSectionTheme) {
-        if (path.row == 1) [self choosePreset:WTPalette from:cell];
-        if (path.row == 2) detail = WTDetailsController(@"colors", self.values, save);
-        if (path.row == 3) detail = WTElementSettingsController(@"keys", self.values, save);
-        if (path.row == 4) detail = WTColorController(@"颜色收藏", nil, nil, self.values, save);
-    } else if (path.section == WTSettingsSectionKeys) {
-        if (path.row == 2) detail = [WTKeyLayoutPage new];
-        if (path.row == 3) detail = WTContentSettingsController(@"return", self.values, save);
-        if (path.row == 4) detail = WTContentSettingsController(@"space", self.values, save);
-    } else if (path.section == WTSettingsSectionBars) {
-        if (path.row == 2) return;
-        detail = WTElementSettingsController(path.row == 0 ? @"toolbar" : @"candidate", self.values, save);
-    } else if (path.section == WTSettingsSectionAssets) {
-        if (path.row == 0) detail = WTAssetSettingsController(WTAssetFont, self.values, save);
-        if (path.row == 1) detail = WTContentSettingsController(@"glyphs", self.values, save);
-        if (path.row == 2) detail = WTDetailsController(@"keys", self.values, save);
-        if (path.row == 3) detail = WTAssetSettingsController(WTAssetAudio, self.values, save);
+    } else switch (route) {
+        case WTMenuReload: [self persist:self.values requestReload:YES]; break;
+        case WTMenuPalette: [self choosePreset:WTPalette from:cell]; break;
+        case WTMenuColors: detail = WTDetailsController(@"colors", self.values, save); break;
+        case WTMenuFunctionColors: detail = WTElementSettingsController(@"keys", self.values, save); break;
+        case WTMenuFavorites: detail = WTColorController(@"颜色收藏", nil, nil, self.values, save); break;
+        case WTMenuLayout: detail = [WTKeyLayoutPage new]; break;
+        case WTMenuReturn: detail = WTContentSettingsController(@"return", self.values, save); break;
+        case WTMenuSpace: detail = WTContentSettingsController(@"space", self.values, save); break;
+        case WTMenuToolbar: detail = WTElementSettingsController(@"toolbar", self.values, save); break;
+        case WTMenuCandidate: detail = WTElementSettingsController(@"candidate", self.values, save); break;
+        case WTMenuFont: detail = WTAssetSettingsController(WTAssetFont, self.values, save); break;
+        case WTMenuGlyphs: detail = WTContentSettingsController(@"glyphs", self.values, save); break;
+        case WTMenuIcons: detail = WTDetailsController(@"keys", self.values, save); break;
+        case WTMenuAudio: detail = WTAssetSettingsController(WTAssetAudio, self.values, save); break;
+        case WTMenuSystemGap: detail = WTTopGapSettingsController(self.values, save); break;
+        default: break;
     }
     if (detail) [self.navigationController pushViewController:detail animated:YES];
 }
 
 @end
 
-static void (*WTOriginalMainAppear)(id, SEL, BOOL);
-static char WTEntryKey;
-
-static UIViewController *WTPresentationHost(UIWindow *window) {
-    UIViewController *host = window.rootViewController;
-    while (host) {
-        UIViewController *next = host.presentedViewController;
-        if (!next && [host isKindOfClass:UINavigationController.class]) {
-            next = ((UINavigationController *)host).visibleViewController;
-        }
-        if (!next && [host isKindOfClass:UITabBarController.class]) {
-            next = ((UITabBarController *)host).selectedViewController;
-        }
-        if (!next || next == host) break;
-        host = next;
-    }
-    return host;
-}
-
-static void WTAddEntry(UIWindow *window) {
-    if (!window || !window.rootViewController || window.hidden ||
-        window.windowLevel != UIWindowLevelNormal) return;
-    UIButton *existing = objc_getAssociatedObject(window, &WTEntryKey);
-    if (existing) {
-        [window bringSubviewToFront:existing];
-        return;
-    }
-
-    __weak UIWindow *weakWindow = window;
-    UIAction *action = [UIAction actionWithTitle:@"键盘外观" image:[UIImage systemImageNamed:@"paintbrush"]
-                                identifier:nil handler:^(__unused UIAction *sender) {
-        UIWindow *strongWindow = weakWindow;
-        UIViewController *host = WTPresentationHost(strongWindow);
-        if (!host || host.viewIfLoaded.window != strongWindow ||
-            host.isBeingDismissed || [host isKindOfClass:UIAlertController.class]) return;
-        WTSettingsController *settings = [WTSettingsController new];
-        settings.entryButton = objc_getAssociatedObject(strongWindow, &WTEntryKey);
-        WTSettingsNavigationController *navigation = [[WTSettingsNavigationController alloc]
-                                                       initWithRootViewController:settings];
-        navigation.presentationController.delegate = settings;
-        [host presentViewController:navigation animated:YES completion:^{
-            settings.entryButton.hidden = YES;
-        }];
-    }];
-    UIButtonConfiguration *style = UIButtonConfiguration.tintedButtonConfiguration;
-    style.title = @"键盘外观";
-    style.image = [UIImage systemImageNamed:@"paintbrush"];
-    style.imagePadding = 6;
-    style.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    style.baseBackgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
-    UIButton *entry = [UIButton buttonWithConfiguration:style primaryAction:action];
-    entry.translatesAutoresizingMaskIntoConstraints = NO;
-    [window addSubview:entry];
-    [NSLayoutConstraint activateConstraints:@[
-        [entry.trailingAnchor constraintEqualToAnchor:window.safeAreaLayoutGuide.trailingAnchor constant:-16],
-        [entry.bottomAnchor constraintEqualToAnchor:window.safeAreaLayoutGuide.bottomAnchor constant:-64],
-        [entry.heightAnchor constraintGreaterThanOrEqualToConstant:44]
-    ]];
-    objc_setAssociatedObject(window, &WTEntryKey, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    WTLog(@"已显示键盘外观入口");
-}
-
-static void WTAttachToActiveScene(id object) {
-    if (![object isKindOfClass:UIWindowScene.class]) return;
-    for (UIWindow *window in ((UIWindowScene *)object).windows) {
-        if (window.isKeyWindow) WTAddEntry(window);
-    }
-}
-
-static void WTMainAppear(UIViewController *self, SEL selector, BOOL animated) {
-    WTOriginalMainAppear(self, selector, animated);
-    WTAddEntry(self.viewIfLoaded.window);
-}
-
-void WTInstallAppEntry(void) {
-    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    [center addObserverForName:UIWindowDidBecomeKeyNotification object:nil
-                         queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event) {
-        if ([event.object isKindOfClass:UIWindow.class]) WTAddEntry(event.object);
-    }];
-    [center addObserverForName:UISceneDidActivateNotification object:nil
-                         queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event) {
-        WTAttachToActiveScene(event.object);
-    }];
-    [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
-                         queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event) {
-        id scenes = WTObject(event.object, NSSelectorFromString(@"connectedScenes"));
-        if (![scenes isKindOfClass:NSSet.class]) return;
-        for (UIScene *scene in scenes) {
-            if (scene.activationState == UISceneActivationStateForegroundActive) {
-                WTAttachToActiveScene(scene);
-            }
-        }
-    }];
-    WTOriginalMainAppear = (void (*)(id, SEL, BOOL))WTReplaceMethod(
-        NSClassFromString(@"WBMainRNViewController"), @selector(viewDidAppear:),
-        (IMP)WTMainAppear, 'v', 3);
-    WTLog(@"窗口监听已安装，页面回调=%@",
-          WTOriginalMainAppear ? @"available" : @"unavailable");
+UINavigationController *WTCreatePluginSettingsNavigation(void) {
+    return [[WTSettingsNavigationController alloc] initWithRootViewController:[WTSettingsController new]];
 }

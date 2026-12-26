@@ -1,4 +1,4 @@
-#import "WTTheme.h"
+#import "WTEditableSettings.h"
 
 @interface WTElementController : UITableViewController
 @property(nonatomic, copy) NSDictionary *values;
@@ -58,6 +58,53 @@
     return @[@[@"radius", @"圆角"]];
 }
 
+// Mirrors the runtime fallback order. Clearing a conflict is an explicit per-field operation
+// on the live appearance; it must never alter the stored draft or unrelated region fields.
+- (NSArray<NSString *> *)overrideAt:(NSIndexPath *)path {
+    if (!self.element) return nil;
+    NSString *region = nil, *field = nil;
+    if ([self isMetricSection:path.section]) {
+        if (self.isCandidateBar) {
+            region = @"candidate";
+            field = @{@"textSize":@"size", @"width":@"inset", @"height":@"height", @"radius":@"radius"}[self.metricRows[path.row][0]];
+        }
+    } else {
+        BOOL dark = [self isDarkSection:path.section];
+        NSString *role = self.colorRows[path.row][0], *suffix = nil;
+        if (self.isCandidateBar) { region = @"candidate"; suffix = [role isEqual:@"fill"] ? @"Fill" : @"Ink"; }
+        if ([self.element isEqual:@"candidateFocus"]) { region = @"candidate"; suffix = [role isEqual:@"fill"] ? @"Focus" : @"Accent"; }
+        if (suffix) field = [dark ? @"dark" : @"light" stringByAppendingString:suffix];
+        if ([self.element isEqual:@"return"] && [role isEqual:@"fill"] && [self.values[WTSkinRegions][@"return"][@"enabled"] boolValue]) {
+            region = @"return"; field = @"enabled";
+        }
+    }
+    if (!region || !field || !self.values[WTSkinRegions][region][field]) return nil;
+    return @[region, field];
+}
+
+- (void)offerLocalSetting:(NSIndexPath *)path override:(NSArray<NSString *> *)source {
+    BOOL isReturn = [source[0] isEqual:@"return"];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"此项使用皮肤设置"
+        message:isReturn ? @"回车键目前按有无文字变色。改用本机设置将关闭当前键盘的状态变色，不修改皮肤草稿。"
+                         : @"此项目前由皮肤覆盖。改用本机设置只会解除这一项覆盖，其他外观和已保存的皮肤草稿不变。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) owner = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"改用本机设置" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        WTElementController *page = owner;
+        NSMutableDictionary *next = [WTReadEditableSettings(NULL) mutableCopy];
+        if (!page || !next) { WTEditReadAlert(page); return; }
+        NSMutableDictionary *regions = [next[WTSkinRegions] mutableCopy];
+        NSMutableDictionary *item = [regions[source[0]] mutableCopy];
+        [item removeObjectForKey:source[1]];
+        regions[source[0]] = item.count ? [item copy] : nil;
+        next[WTSkinRegions] = [regions copy];
+        if (![page saveChild:next]) { WTEditReadAlert(page); return; }
+        dispatch_async(dispatch_get_main_queue(), ^{ [page openLocalRow:path]; });
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     if (!self.element) return 1;
     return [self.category isEqual:@"keys"] ? 2 : 3;
@@ -84,7 +131,8 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (self.isToolbar && !self.element) return @"在键盘里打开工具栏后，已出现的工具会列在这里。重新打开本页可刷新列表。";
-    if (self.isCandidateBar && [self isMetricSection:section]) return @"背景尺寸以键盘预留空间为上限。";
+    if (self.isCandidateBar && [self isMetricSection:section]) return @"标有「皮肤覆盖」的项优先使用当前皮肤，点该项可改用本机设置。背景尺寸以键盘预留空间为上限。";
+    if ([self.category isEqual:@"keys"] && self.element) return @"功能键配色在「逐键配色」模式生效，同一键的独立颜色优先；回车状态色优先于普通底色。";
     return nil;
 }
 
@@ -138,6 +186,7 @@
             cell.detailTextLabel.text = @"默认";
         }
     }
+    if ([self overrideAt:index]) cell.detailTextLabel.text = @"皮肤覆盖 · 点此切换";
     return cell;
 }
 
@@ -190,6 +239,11 @@
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)index {
     [tableView deselectRowAtIndexPath:index animated:YES];
+    NSArray *source = [self overrideAt:index];
+    if (source) { [self offerLocalSetting:index override:source]; return; }
+    [self openLocalRow:index];
+}
+- (void)openLocalRow:(NSIndexPath *)index {
     __weak WTElementController *weakSelf = self;
     BOOL (^save)(NSDictionary *) = ^BOOL(NSDictionary *values) { return [weakSelf saveChild:values]; };
     UIViewController *detail = nil;
