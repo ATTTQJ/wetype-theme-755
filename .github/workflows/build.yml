@@ -69,10 +69,17 @@ jobs:
       - name: Test theme backup and restore
         run: |
           test_dir=$(mktemp -d)
-          xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -framework Foundation -framework CoreGraphics \
+          xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -g -O0 -fno-omit-frame-pointer -framework Foundation -framework CoreGraphics \
             -framework ImageIO Sources/WTThemeModel.m Sources/WTSkinArchive.m Sources/WTSkinDocument.m Sources/WTSkinParts.m Sources/WTAssetStore.m Sources/WTBackupArchive.m Sources/WTPrivateBackup.m Sources/WTNativeSettingsFile.m Sources/WTKeyLayoutModel.m \
             Sources/WTCaptionFont.m scripts/test-backup.m -o "$test_dir/test-backup"
-          "$test_dir/test-backup"
+          if "$test_dir/test-backup"; then
+            :
+          else
+            status=$?
+            echo "::error::Theme backup test failed (exit $status). Collecting crash backtrace."
+            xcrun lldb --batch -o run -k 'thread backtrace all' -- "$test_dir/test-backup" || true
+            exit "$status"
+          fi
       - name: Test native settings file reads
         run: |
           test_dir=$(mktemp -d)

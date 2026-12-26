@@ -798,7 +798,11 @@ static void WTTestSkinExchange(void) {
         [bad addEntriesFromDictionary:change];
         WTWriteArchive(bad, invalid);
         error = nil;
-        WTRequire(!WTImportSkin(invalid, library, &error) && error, @"invalid package rejected");
+        @autoreleasepool {
+            WTRequire(!WTImportSkin(invalid, library, &error), @"invalid package rejected");
+        }
+        WTRequire([error.domain isEqual:@"WeTypeTheme.SkinArchive"] && error.localizedDescription.length,
+                  @"invalid package error remains valid after autorelease pool drained");
     }
     WTRequire([WTSkinDocument documentsAt:library error:NULL].count == 2 &&
               [fm contentsOfDirectoryAtPath:copy.imageDirectory.path error:NULL].count == 2,
@@ -808,8 +812,22 @@ static void WTTestSkinExchange(void) {
               [png writeToURL:[blocked URLByAppendingPathComponent:@"Images"] atomically:YES] &&
               !WTImportSkin(file, blocked, NULL) && ![WTSkinDocument documentsAt:blocked error:NULL].count,
               @"unwritable import destination publishes no draft");
-    WTRequire([fm removeItemAtURL:[copy.imageDirectory URLByAppendingPathComponent:filename] error:NULL] &&
-              !WTExportSkin(copy, NULL), @"never export incomplete artwork");
+    NSURL *missingArtwork = [copy.imageDirectory URLByAppendingPathComponent:filename];
+    WTRequire([fm removeItemAtURL:missingArtwork error:NULL], @"remove artwork fixture");
+    NSError *missingError = nil;
+    @autoreleasepool {
+        WTRequire(!WTExportSkin(copy, &missingError), @"never export incomplete artwork");
+    }
+    WTRequire(missingError.domain.length && missingError.localizedDescription.length,
+              @"missing artwork error remains valid after autorelease pool drained");
+    WTRequire([[@"bad png" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:missingArtwork atomically:YES],
+              @"write invalid artwork fixture");
+    NSError *badArtworkError = nil;
+    @autoreleasepool {
+        WTRequire(!WTExportSkin(copy, &badArtworkError), @"never export corrupt artwork");
+    }
+    WTRequire([badArtworkError.domain isEqual:@"WeTypeTheme.SkinArchive"] && badArtworkError.localizedDescription.length,
+              @"corrupt artwork error remains valid after autorelease pool drained");
     [fm removeItemAtURL:file.URLByDeletingLastPathComponent error:NULL];
 }
 
@@ -1025,12 +1043,19 @@ int main(void) {
         WTRequire([NSFileManager.defaultManager createDirectoryAtURL:WTAssetDirectory()
                        withIntermediateDirectories:YES attributes:nil error:nil], @"create temporary asset store");
 
+        NSLog(@"TEST: theme backup and archive validation");
         WTTestBackup();
+        NSLog(@"TEST: private backup recovery");
         WTTestPrivateBackup();
+        NSLog(@"TEST: local skin library");
         WTTestSkinLibrary();
+        NSLog(@"TEST: skin import/export and invalid assets");
         WTTestSkinExchange();
+        NSLog(@"TEST: device-local skin behavior");
         WTTestLocalSkinBehavior();
+        NSLog(@"TEST: motion drafts");
         WTTestMotionDraft();
+        NSLog(@"TEST: optional skin components");
         WTTestComponents();
         WTRequire(WTValidLegendText(@"键帽 ABC") && WTValidLegendText(@"1234567890123456") &&
                   WTValidLegendText(@"123456789012345🌙") && !WTValidLegendText(@"  ") &&

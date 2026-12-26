@@ -152,14 +152,27 @@ NSURL *WTExportSkin(WTSkinDocument *document, NSError **error) {
     if (!limits || limits.count > 256) return WTSkinError(error, @"皮肤素材引用冲突或超过 256 个。");
     NSMutableDictionary *files = [NSMutableDictionary new];
     NSUInteger remaining = WTMaxPackageBytes;
-    for (NSString *file in limits) @autoreleasepool {
-        NSURL *url = [document.imageDirectory URLByAppendingPathComponent:file];
-        NSData *data = WTReadSkinData(url, MIN(remaining, WTSkinSizeLimit([limits[file] integerValue])), error);
-        if (!data) return nil;
-        if (!WTValidSkinFile(data, [limits[file] integerValue]))
-            return WTSkinError(error, @"素材损坏或尺寸过大，请替换后再导出。");
-        files[file] = data;
-        remaining -= data.length;
+    for (NSString *file in limits) {
+        // Never write an autoreleasing caller-owned NSError ** inside this pool.
+        // The call-site ARC writeback occurs after the pool has been drained.
+        NSError *__strong readError = nil;
+        BOOL didRead = NO, acceptable = NO;
+        @autoreleasepool {
+            NSURL *url = [document.imageDirectory URLByAppendingPathComponent:file];
+            NSData *data = WTReadSkinData(url, MIN(remaining, WTSkinSizeLimit([limits[file] integerValue])), &readError);
+            didRead = data != nil;
+            acceptable = didRead && WTValidSkinFile(data, [limits[file] integerValue]);
+            if (acceptable) {
+                files[file] = data;
+                remaining -= data.length;
+            }
+        }
+        if (!didRead) {
+            if (!readError) return WTSkinError(error, @"皮肤素材无法读取。");
+            if (error) *error = readError;
+            return nil;
+        }
+        if (!acceptable) return WTSkinError(error, @"素材损坏或尺寸过大，请替换后再导出。");
     }
     // Keep a plain skin readable by the original, strict schema-1 importer.
     NSMutableDictionary *portable = [style mutableCopy];
@@ -233,12 +246,16 @@ WTSkinDocument *WTImportSkin(NSURL *source, NSURL *library, NSError **error) {
     if (!limits || limits.count > 256 || limits.count != files.count)
         return WTSkinError(error, @"素材清单与皮肤引用不一致。");
     NSUInteger remaining = WTMaxPackageBytes;
-    for (NSString *file in limits) @autoreleasepool {
-        NSData *image = files[file];
-        if (![image isKindOfClass:NSData.class] || image.length > remaining ||
-            !WTValidSkinFile(image, [limits[file] integerValue]))
-            return WTSkinError(error, @"皮肤素材缺失、损坏或尺寸不受支持。");
-        remaining -= image.length;
+    for (NSString *file in limits) {
+        BOOL acceptable = NO;
+        @autoreleasepool {
+            NSData *image = files[file];
+            acceptable = [image isKindOfClass:NSData.class] && image.length <= remaining &&
+                         WTValidSkinFile(image, [limits[file] integerValue]);
+            if (acceptable) remaining -= image.length;
+        }
+        // Construct the caller's error only after the temporary pool is gone.
+        if (!acceptable) return WTSkinError(error, @"皮肤素材缺失、损坏或尺寸不受支持。");
     }
 
     NSFileManager *fm = NSFileManager.defaultManager;
