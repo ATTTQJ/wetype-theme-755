@@ -8,6 +8,15 @@ static inline bool WTPanelNeedsFramePass(bool fresh, bool stillNative, bool hasR
     return !fresh || !stillNative || hasRemovals || removalChanged;
 }
 
+// WBKeyView resets both key and child alpha on each hidesContent transition.
+// Removing the entire key takes precedence over either foreground layer.
+typedef struct {
+    bool hideKey, hideOverlay, maskMain, maskHint;
+} WTKeyInkPolicy;
+static inline WTKeyInkPolicy WTKeyInk(bool removed, bool hidesContent, bool replacement, bool main, bool hint) {
+    return (WTKeyInkPolicy){removed, removed || hidesContent, replacement || main, replacement || hint};
+}
+
 enum { WTPreviewPanelLimit = 48 };
 typedef enum { WTPreviewIgnore, WTPreviewReplacePending, WTPreviewScheduleWriter } WTPreviewOffer;
 static inline WTPreviewOffer WTPlanPreviewOffer(bool same, bool remembered, size_t rememberedCount,

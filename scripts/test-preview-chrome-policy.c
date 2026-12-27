@@ -8,9 +8,12 @@ int main(void) {
         CHECK(!WTPreviewShowsCandidateBand(0,0,p));
         CHECK(WTPreviewShowsCandidateBand(1,0,p));
         CHECK(WTPreviewShowsCandidateBand(0,1,p)==(p==1||p==5||p==11||p==15));
-        if(WTPreviewShowsCandidateBand(0,1,p))
-            CHECK(WTIdleCandidateWidth(WTIdleStarterCandidates,390,40)==390);
-        CHECK(WTIdleCandidateWidth(WTIdleNativeCandidates,390,40)==350);
+        if(WTPreviewShowsCandidateBand(0,1,p)) {
+            CHECK(WTIdleCandidateWidth(WTIdleStarterCandidates,390,44,1)==346);
+            CHECK(WTIdleCandidateWidth(WTIdleStarterCandidates,390,44,0)==390);
+        }
+        CHECK(WTIdleCandidateWidth(WTIdleNativeCandidates,390,40,1)==350);
+        CHECK(WTIdleCandidateWidth(WTIdleNativeCandidates,390,40,0)==350);
 
     }
     for(double width=300;width<=800;width+=50) {

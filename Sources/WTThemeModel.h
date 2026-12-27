@@ -11,6 +11,8 @@ FOUNDATION_EXPORT NSString *const WTLetterKeyCapScale;
 FOUNDATION_EXPORT NSString *const WTFunctionKeyCapScale;
 FOUNDATION_EXPORT NSString *const WTSpaceKeyCapScale;
 FOUNDATION_EXPORT NSString *const WTKeyCapOverrides;
+enum { WTIdleOffsetLimit = 12 };
+FOUNDATION_EXPORT BOOL WTValidIdleToolsMetrics(NSDictionary *metrics);
 FOUNDATION_EXPORT BOOL WTValidKeyCapScale(id value);
 FOUNDATION_EXPORT BOOL WTKeyCapSizingActive(NSDictionary *settings);
 FOUNDATION_EXPORT NSString *WTKeyCapGroupForKey(NSString *panel, NSString *key);
@@ -58,6 +60,15 @@ typedef NS_ENUM(NSInteger, WTReturnStyle) {
 FOUNDATION_EXPORT NSString *const WTReturnStatesKey;
 FOUNDATION_EXPORT NSString *const WTCandidateBackgroundVisible;
 FOUNDATION_EXPORT NSString *const WTToolbarBackgroundVisible;
+FOUNDATION_EXPORT NSString *const WTIdleToolsVisible;
+FOUNDATION_EXPORT NSString *const WTIdleToolsTapAction;
+FOUNDATION_EXPORT NSString *const WTIdleToolsSwipeAction;
+FOUNDATION_EXPORT NSString *const WTIdleToolsFollowIcon;
+// Entries are [stable action ID, localized title, SF Symbol, known native UI getter or empty].
+FOUNDATION_EXPORT NSArray<NSArray<NSString *> *> *WTIdleShortcutDefinitions(void);
+FOUNDATION_EXPORT BOOL WTValidIdleShortcutAction(id action);
+FOUNDATION_EXPORT NSString *WTIdleShortcutAction(NSDictionary *settings, BOOL swipe);
+FOUNDATION_EXPORT NSString *WTIdleShortcutSymbol(NSDictionary *settings);
 FOUNDATION_EXPORT NSString *const WTFontLibrary;
 FOUNDATION_EXPORT NSString *const WTAudioLibrary;
 FOUNDATION_EXPORT NSString *const WTVersion;

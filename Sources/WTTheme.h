@@ -33,6 +33,10 @@ FOUNDATION_EXPORT NSNumber *WTDefaultMetric(NSString *element, NSString *metric)
 FOUNDATION_EXPORT NSString *WTMetricSummary(NSDictionary *settings, NSString *element, NSString *metric);
 FOUNDATION_EXPORT void WTObserveAppearance(NSString *element, NSDictionary<NSString *, NSNumber *> *metrics, NSString *title);
 FOUNDATION_EXPORT NSArray<NSArray<NSString *> *> *WTObservedToolbarTools(void);
+// Only static toolbar/control captions, never typed content or clipboard data.
+FOUNDATION_EXPORT void WTObserveIdleShortcutTools(NSDictionary<NSString *, NSString *> *titles);
+FOUNDATION_EXPORT NSArray<NSArray<NSString *> *> *WTIdleShortcutChoices(void);
+FOUNDATION_EXPORT NSString *WTIdleShortcutTitle(NSString *action);
 FOUNDATION_EXPORT NSString *WTElementColorKey(BOOL dark, NSString *element, NSString *role);
 FOUNDATION_EXPORT UIColor *WTColorFromComponents(id value);
 FOUNDATION_EXPORT UITableViewController *WTColorController(NSString *title, NSString *key, UIColor *initial,

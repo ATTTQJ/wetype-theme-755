@@ -16,6 +16,8 @@ NSDictionary *WTValidatedHitAreas(id value);
 CGRect WTKeyTouchFrame(CGRect frame, NSArray *area);
 NSString *WTLiveKey(NSString *stored, NSArray<NSString *> *keys);
 NSDictionary *WTLocalKeyMap(NSDictionary *stored, NSArray<NSString *> *keys);
+// Resolve one value without allocating a complete translated map.
+id WTLocalKeyValue(NSDictionary *stored, NSString *key, NSArray<NSString *> *keys);
 // Visual keycap only; its native frame and independent hit region never change.
 CGRect WTKeyCapRect(CGRect rect, CGFloat gap, CGFloat percent);
 CGRect WTKeyCapRectInCell(CGRect rect, CGFloat gap, CGFloat percent, CGRect cell);
@@ -83,6 +85,8 @@ void WTKeyPublishAppearanceCatalog(NSString *panel, NSDictionary *keys, NSDictio
 UIView *WTKeyColorSource(UIView *key);
 NSString *WTKeyIndividualColorKey(UIView *key, NSDictionary *colors, BOOL dark, NSString *role);
 void WTDecorateLayoutKey(UIView *key);
+BOOL WTKeyContentHidden(UIView *key);
+void WTLayoutKeyContentChanged(UIView *key, BOOL hidden);
 BOOL WTHasCustomKeyShadow(UIView *key);
 void WTInstallKeyLayoutEditor(void);
 void WTUpdateKeyLayoutEditor(UIViewController *controller, UIView *input, NSDictionary *settings, BOOL editing);

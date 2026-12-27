@@ -795,16 +795,22 @@ static UILabel *WTSkinSection(NSString *title) {
     [self updateControls];
 }
 
+// Each child starts with the current keyboard panel and appearance; only
+// the size, legend and layer editors also inherit the pressed-state preview.
+- (void)openSkinPage:(WTKeyAppearancePreviewPage *)page keepPressState:(BOOL)keepPressState {
+    page.panel = self.panel;
+    [page loadViewIfNeeded];
+    page.appearance.selectedSegmentIndex = self.appearance.selectedSegmentIndex;
+    if (keepPressState) page.pressState.selectedSegmentIndex = self.pressState.selectedSegmentIndex;
+    [self.navigationController pushViewController:page animated:YES];
+}
+
 - (void)openCapSizes {
     WTSkinCapSizeEditor *page = [WTSkinCapSizeEditor new];
     page.document = self.document;
     page.parentEditor = self;
     page.initialKeys = self.selection.array;
-    page.panel = self.panel;
-    [page loadViewIfNeeded];
-    page.appearance.selectedSegmentIndex = self.appearance.selectedSegmentIndex;
-    page.pressState.selectedSegmentIndex = self.pressState.selectedSegmentIndex;
-    [self.navigationController pushViewController:page animated:YES];
+    [self openSkinPage:page keepPressState:YES];
 }
 
 - (void)changeGlass:(NSString *)region mode:(NSInteger)mode {
@@ -890,10 +896,7 @@ static UILabel *WTSkinSection(NSString *title) {
     page.document = self.document;
     page.parentEditor = self;
     page.initialKeys = self.selection.array;
-    page.panel = self.panel;
-    [page loadViewIfNeeded];
-    page.appearance.selectedSegmentIndex = self.appearance.selectedSegmentIndex;
-    [self.navigationController pushViewController:page animated:YES];
+    [self openSkinPage:page keepPressState:NO];
 }
 
 - (void)openLegends {
@@ -901,52 +904,35 @@ static UILabel *WTSkinSection(NSString *title) {
     page.document = self.document;
     page.parentEditor = self;
     page.initialKeys = self.selection.array;
-    page.panel = self.panel;
-    [page loadViewIfNeeded];
-    page.appearance.selectedSegmentIndex = self.appearance.selectedSegmentIndex;
-    page.pressState.selectedSegmentIndex = self.pressState.selectedSegmentIndex;
-    [self.navigationController pushViewController:page animated:YES];
+    [self openSkinPage:page keepPressState:YES];
 }
 
 - (void)openAmbient {
     WTSkinAmbientEditor *page = [WTSkinAmbientEditor new];
     page.document = self.document;
     page.parentEditor = self;
-    page.panel = self.panel;
-    [page loadViewIfNeeded];
-    page.appearance.selectedSegmentIndex = self.appearance.selectedSegmentIndex;
-    [self.navigationController pushViewController:page animated:YES];
+    [self openSkinPage:page keepPressState:NO];
 }
 
 - (void)openRegion {
     WTSkinRegionEditor *page = [WTSkinRegionEditor new];
     page.document = self.document;
     page.parentEditor = self;
-    page.panel = self.panel;
-    [page loadViewIfNeeded];
-    page.appearance.selectedSegmentIndex = self.appearance.selectedSegmentIndex;
-    [self.navigationController pushViewController:page animated:YES];
+    [self openSkinPage:page keepPressState:NO];
 }
 
 - (void)openMotion {
     WTSkinMotionEditor *page = [WTSkinMotionEditor new];
     page.document = self.document;
     page.parentEditor = self;
-    page.panel = self.panel;
-    [page loadViewIfNeeded];
-    page.appearance.selectedSegmentIndex = self.appearance.selectedSegmentIndex;
-    [self.navigationController pushViewController:page animated:YES];
+    [self openSkinPage:page keepPressState:NO];
 }
 
 - (void)openLayers {
     WTSkinLayerEditor *page = [WTSkinLayerEditor new];
     page.document = self.document;
     page.parentEditor = self;
-    page.panel = self.panel;
-    [page loadViewIfNeeded];
-    page.appearance.selectedSegmentIndex = self.appearance.selectedSegmentIndex;
-    page.pressState.selectedSegmentIndex = self.pressState.selectedSegmentIndex;
-    [self.navigationController pushViewController:page animated:YES];
+    [self openSkinPage:page keepPressState:YES];
 }
 
 - (void)longPress:(UILongPressGestureRecognizer *)gesture {

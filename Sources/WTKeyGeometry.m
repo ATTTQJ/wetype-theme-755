@@ -35,16 +35,28 @@ CGRect WTKeyCapRect(CGRect rect, CGFloat gap, CGFloat percent) {
 // gap at its midpoint. Diagonal neighbors choose a single, symmetric axis,
 // so two simultaneously enlarged caps cannot claim the same corner.
 NSDictionary<NSString *, NSValue *> *WTKeyCapCells(NSDictionary<NSString *, NSValue *> *frames, CGRect board) {
-    NSMutableDictionary *cells = [NSMutableDictionary new];
-    for (NSString *key in frames) {
-        CGRect own = frames[key].CGRectValue;
-        if (CGRectIsEmpty(own) || CGRectIsEmpty(board)) continue;
+    if (!frames.count || CGRectIsEmpty(board)) return @{};
+    NSArray<NSString *> *keys = frames.allKeys;
+    // Keep the pairwise geometry unchanged but unpack each NSValue only once.
+    // Typical boards fit the fixed local buffer; larger boards use scoped storage.
+    CGRect local[96];
+    __attribute__((objc_precise_lifetime)) NSMutableData *overflow = nil;
+    CGRect *rects = local;
+    if (keys.count > sizeof(local) / sizeof(*local)) {
+        overflow = [NSMutableData dataWithLength:keys.count * sizeof(*rects)];
+        rects = overflow.mutableBytes;
+    }
+    for (NSUInteger i = 0; i < keys.count; i++) rects[i] = frames[keys[i]].CGRectValue;
+    NSMutableDictionary *cells = [NSMutableDictionary dictionaryWithCapacity:keys.count];
+    for (NSUInteger i = 0; i < keys.count; i++) {
+        CGRect own = rects[i];
+        if (CGRectIsEmpty(own)) continue;
         CGFloat left = CGRectGetMinX(board), right = CGRectGetMaxX(board);
         CGFloat top = CGRectGetMinY(board), bottom = CGRectGetMaxY(board);
         CGFloat cx = CGRectGetMidX(own), cy = CGRectGetMidY(own);
-        for (NSString *other in frames) {
-            if ([other isEqual:key]) continue;
-            CGRect next = frames[other].CGRectValue;
+        for (NSUInteger j = 0; j < keys.count; j++) {
+            if (i == j) continue;
+            CGRect next = rects[j];
             if (CGRectIsEmpty(next)) continue;
             CGFloat nx = CGRectGetMidX(next), ny = CGRectGetMidY(next);
             CGFloat dx = MAX(CGRectGetMinX(next) - CGRectGetMaxX(own), CGRectGetMinX(own) - CGRectGetMaxX(next));
@@ -73,7 +85,7 @@ NSDictionary<NSString *, NSValue *> *WTKeyCapCells(NSDictionary<NSString *, NSVa
                 if (ny > cy) bottom = MIN(bottom, divider); else top = MAX(top, divider);
             }
         }
-        cells[key] = [NSValue valueWithCGRect:right > left && bottom > top ? CGRectMake(left, top, right-left, bottom-top) : own];
+        cells[keys[i]] = [NSValue valueWithCGRect:right > left && bottom > top ? CGRectMake(left, top, right-left, bottom-top) : own];
     }
     return [cells copy];
 }
@@ -114,12 +126,14 @@ CGRect WTCanonicalCatalogFrame(CGRect target, CGRect native, CGRect bounds) {
 
 static BOOL WTFramesFit(NSDictionary<NSString *, NSValue *> *frames, NSDictionary<NSString *, NSValue *> *native,
                         NSSet<NSString *> *changed, CGRect bounds) {
+    CGRect tolerance = CGRectInset(bounds, -.01, -.01);
     for (NSString *key in changed) {
         CGRect rect = frames[key].CGRectValue;
-        if (rect.size.width < 18 || rect.size.height < 22 || !CGRectContainsRect(CGRectInset(bounds, -.01, -.01), rect)) return NO;
+        if (rect.size.width < 18 || rect.size.height < 22 || !CGRectContainsRect(tolerance, rect)) return NO;
+        CGRect nativeRect = native[key].CGRectValue;
         for (NSString *other in frames) {
             if ([other isEqual:key]) continue;
-            if (!WTKeyOverlapAllowed(rect, frames[other].CGRectValue, native[key].CGRectValue, native[other].CGRectValue)) return NO;
+            if (!WTKeyOverlapAllowed(rect, frames[other].CGRectValue, nativeRect, native[other].CGRectValue)) return NO;
         }
     }
     return YES;
@@ -135,7 +149,10 @@ NSDictionary<NSString *, NSValue *> *WTResolveKeyGeometry(CGRect bounds, NSStrin
     NSDictionary<NSString *, NSValue *> *native, NSDictionary *layout, NSDictionary *linked,
     NSArray<NSDictionary *> *swaps, NSDictionary *requiredSwap, NSMutableDictionary *frameSources, NSMutableDictionary *colorSources) {
     if (!native.count || CGRectIsEmpty(bounds)) return nil;
-    layout = WTLocalKeyMap(layout, native.allKeys);
+    if (!layout.count && !linked.count && !swaps.count) return [native copy];
+    NSArray *keys = native.allKeys;
+    layout = WTLocalKeyMap(layout, keys);
+    if (!layout.count && !linked.count && !swaps.count) return [native copy];
     NSMutableDictionary *frames = [native mutableCopy];
     NSMutableSet *changed = [NSMutableSet new];
     for (NSString *key in native) {
@@ -146,29 +163,31 @@ NSDictionary<NSString *, NSValue *> *WTResolveKeyGeometry(CGRect bounds, NSStrin
         [changed addObject:key];
     }
     if (!WTFramesFit(frames, native, changed, bounds)) return nil;
-    NSArray *keys = native.allKeys;
     NSDictionary *roles = swaps.count ? WTQWERTYKeyRoles(keys) : nil;
-    NSMutableSet *paired = [NSMutableSet new];
-    for (NSDictionary *swap in swaps) {
-        NSArray *pair = WTKeySwapPair(swap, identifier, keys, roles);
-        if (pair) [paired addObjectsFromArray:pair];
+    if (linked.count) {
+        NSMutableSet *paired = [NSMutableSet new];
+        for (NSDictionary *swap in swaps) {
+            NSArray *pair = WTKeySwapPair(swap, identifier, keys, roles);
+            if (pair) [paired addObjectsFromArray:pair];
+        }
+        NSMutableSet *inherited = [NSMutableSet new];
+        for (NSString *key in [keys sortedArrayUsingSelector:@selector(compare:)]) {
+            if ([changed containsObject:key] || [paired containsObject:key]) continue;
+            NSString *name = WTLinkedKeyName(key);
+            NSArray *delta = name ? linked[name] : nil;
+            if (!delta || [inherited containsObject:name]) continue;
+            CGRect base = WTLayoutNormalize(native[key].CGRectValue, bounds);
+            CGRect rect = CGRectMake(base.origin.x + [delta[0] doubleValue], base.origin.y + [delta[1] doubleValue],
+                                    base.size.width + [delta[2] doubleValue], base.size.height + [delta[3] doubleValue]);
+            if (CGRectIsNull(WTKeyLayoutRect(WTKeyLayoutRectValues(rect)))) continue;
+            NSValue *previous = frames[key];
+            CGRect frame = WTCanonicalCatalogFrame(WTLayoutScale(rect, bounds), native[key].CGRectValue, bounds);
+            frames[key] = [NSValue valueWithCGRect:frame];
+            if (WTFramesFit(frames, native, [NSSet setWithObject:key], bounds)) [inherited addObject:name];
+            else frames[key] = previous;
+        }
     }
-    NSMutableSet *inherited = [NSMutableSet new];
-    for (NSString *key in [keys sortedArrayUsingSelector:@selector(compare:)]) {
-        if ([changed containsObject:key] || [paired containsObject:key]) continue;
-        NSString *name = WTLinkedKeyName(key);
-        NSArray *delta = name ? linked[name] : nil;
-        if (!delta || [inherited containsObject:name]) continue;
-        CGRect base = WTLayoutNormalize(native[key].CGRectValue, bounds);
-        CGRect rect = CGRectMake(base.origin.x + [delta[0] doubleValue], base.origin.y + [delta[1] doubleValue],
-                                base.size.width + [delta[2] doubleValue], base.size.height + [delta[3] doubleValue]);
-        if (CGRectIsNull(WTKeyLayoutRect(WTKeyLayoutRectValues(rect)))) continue;
-        NSValue *previous = frames[key];
-        CGRect frame = WTCanonicalCatalogFrame(WTLayoutScale(rect, bounds), native[key].CGRectValue, bounds);
-        frames[key] = [NSValue valueWithCGRect:frame];
-        if (WTFramesFit(frames, native, [NSSet setWithObject:key], bounds)) [inherited addObject:name];
-        else frames[key] = previous;
-    }
+    if (!swaps.count) return [frames copy];
     NSMutableDictionary *reference = [native mutableCopy];
     for (NSDictionary *swap in swaps) {
         NSArray *pair = WTKeySwapPair(swap, identifier, keys, roles);
@@ -205,13 +224,15 @@ NSDictionary<NSString *, NSValue *> *WTVisibleKeyGeometry(CGRect bounds, NSStrin
     NSMutableDictionary *colorSources, NSDictionary *removed) {
     if (!removed.count) return WTResolveKeyGeometry(bounds, identifier, native, layout, linked, swaps,
                                                     requiredSwap, frameSources, colorSources);
+    NSArray *keys = native.allKeys, *removedKeys = removed.allKeys;
     NSMutableDictionary *visible = [native mutableCopy];
-    [visible removeObjectsForKeys:removed.allKeys];
-    NSMutableDictionary *local = [WTLocalKeyMap(layout, native.allKeys) mutableCopy];
-    [local removeObjectsForKeys:removed.allKeys];
+    [visible removeObjectsForKeys:removedKeys];
+    NSMutableDictionary *local = [WTLocalKeyMap(layout, keys) mutableCopy];
+    [local removeObjectsForKeys:removedKeys];
+    NSDictionary *roles = swaps.count ? WTQWERTYKeyRoles(keys) : nil;
     NSMutableArray *active = [NSMutableArray new];
     for (NSDictionary *swap in swaps) {
-        NSArray *pair = WTKeySwapPair(swap, identifier, native.allKeys, WTQWERTYKeyRoles(native.allKeys));
+        NSArray *pair = WTKeySwapPair(swap, identifier, keys, roles);
         if (pair.count && (removed[pair.firstObject] || removed[pair.lastObject])) {
             if (swap == requiredSwap) return nil;
             continue;

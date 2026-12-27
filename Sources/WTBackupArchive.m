@@ -284,7 +284,7 @@ NSDictionary *WTStageBackup(NSURL *url, NSDictionary *current, NSMutableArray<NS
     }
     NSDictionary *stored = archive[@"settings"];
     for (NSString *key in @[WTFontAsset, WTAudioAsset, WTIconAssets, WTLogoKey, WTSpaceKey, WTReturnStatesKey,
-                            WTCustomColors, @"colorHistory", WTKeyLayouts, WTLinkedKeyLayouts, WTKeyReplacementText, WTKeyAppearance]) {
+                            WTCustomColors, @"colorHistory", @"elementMetrics", WTKeyLayouts, WTLinkedKeyLayouts, WTKeyReplacementText, WTKeyAppearance]) {
         if (stored[key] && ![stored[key] isKindOfClass:NSDictionary.class]) {
             WTBackupError(error, @"备份中的设置格式无效。");
             return nil;
@@ -300,6 +300,10 @@ NSDictionary *WTStageBackup(NSURL *url, NSDictionary *current, NSMutableArray<NS
         WTBackupError(error, @"备份中的旧版键帽尺寸无效。");
         return nil;
     }
+    if (!WTValidIdleToolsMetrics(stored[@"elementMetrics"])) {
+        WTBackupError(error, @"备份中的四格键图标大小或位置无效。");
+        return nil;
+    }
     NSMutableDictionary *settings = [WTValidatedSettings(stored) mutableCopy];
     for (NSString *styleKey in @[WTLogoKey, WTSpaceKey]) {
         id style = stored[styleKey];
@@ -311,9 +315,9 @@ NSDictionary *WTStageBackup(NSURL *url, NSDictionary *current, NSMutableArray<NS
             return nil;
         }
     }
-    for (NSString *key in @[WTKeyRemovals, WTKeyHitAreas, WTKeySwaps, WTLetterKeyCapScale, WTFunctionKeyCapScale, WTSpaceKeyCapScale, WTKeyCapOverrides, WTGlobalKeyShadow, WTKeyColorMode, WTKeyShadowMode, WTExpandClipboard, WTSkinSurfaces, WTSkinLayers, WTSkinMotion, WTSkinGlass, WTSkinMaterials, WTSkinLegends, WTSkinRegions, WTSkinAmbient, WTAudioGroups]) {
+    for (NSString *key in @[WTKeyRemovals, WTKeyHitAreas, WTKeySwaps, WTLetterKeyCapScale, WTFunctionKeyCapScale, WTSpaceKeyCapScale, WTKeyCapOverrides, WTGlobalKeyShadow, WTKeyColorMode, WTKeyShadowMode, WTExpandClipboard, WTIdleToolsVisible, WTIdleToolsTapAction, WTIdleToolsSwipeAction, WTIdleToolsFollowIcon, WTSkinSurfaces, WTSkinLayers, WTSkinMotion, WTSkinGlass, WTSkinMaterials, WTSkinLegends, WTSkinRegions, WTSkinAmbient, WTAudioGroups]) {
         if (stored[key] && ![stored[key] isEqual:settings[key]]) {
-            WTBackupError(error, @"备份中的换位、配色、贴图、材质、字符、图层、动效、分类音效、阴影或剪贴板设置无效。");
+            WTBackupError(error, @"备份中的换位、配色、贴图、材质、字符、图层、动效、分类音效、阴影、候选栏或剪贴板设置无效。");
             return nil;
         }
     }

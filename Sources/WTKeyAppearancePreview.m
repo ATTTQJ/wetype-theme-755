@@ -554,19 +554,20 @@ static NSDictionary *WTReferenceChrome(NSDictionary *display, NSString *panel) {
         CGFloat pt=[(spec[@"size"] ?: WTElementMetric(prefs,@"candidateBar",@"textSize") ?: WTDefaultMetric(@"candidateBar",@"textSize") ?: @18) doubleValue]*unit;
         NSArray *sample=self.activeCandidates ? @[@"今天",@"今年",@"金",@"近",@"进",@"今",@"紧",@"锦"] : WTStarterWords();
         WTIdleMode mode=self.activeCandidates ? WTIdleNativeCandidates : WTIdleStarterCandidates;
-        CGFloat available=WTIdleCandidateWidth(mode,row.size.width,40*unit), arrow=row.size.width-available;
+        BOOL toolsVisible = ![prefs[WTIdleToolsVisible] isEqual:@NO];
+        CGFloat available=WTIdleCandidateWidth(mode,row.size.width,(self.activeCandidates ? 40 : 44)*unit,toolsVisible);
+        CGFloat arrow=row.size.width-available;
+        CGFloat lift=WTIdleWordLift(mode == WTIdleStarterCandidates,unit);
         CGFloat minimum=MAX(32*unit,ceil(pt)+12*unit);
         CGFloat cell=MAX(minimum,available/MAX(sample.count,1u));
         UIView *strip=[self headerSubview:UIView.class parent:self.header
             frame:CGRectMake(row.origin.x,row.origin.y,available,row.size.height)];
         strip.clipsToBounds=YES;
         for (NSUInteger i=0;i<sample.count && i*cell<available;i++) {
-            UILabel *label=(id)[self headerSubview:UILabel.class parent:strip frame:CGRectMake(i*cell,0,cell,row.size.height)];
+            UILabel *label=(id)[self headerSubview:UILabel.class parent:strip frame:CGRectMake(i*cell,-lift,cell,row.size.height)];
             label.font=WTThemeFont(prefs,[UIFont systemFontOfSize:pt weight:UIFontWeightRegular]);
             label.textAlignment=NSTextAlignmentCenter; label.textColor=ink; label.adjustsFontSizeToFitWidth=NO;
-            CGFloat spacing=[spec[@"spacing"] doubleValue]*unit;
-            label.attributedText=[[NSAttributedString alloc] initWithString:sample[i] attributes:
-                @{NSFontAttributeName:label.font,NSKernAttributeName:@(spacing)}];
+            label.text = sample[i];
             label.textColor=ink;
             if (self.activeCandidates && i==0) {
                 label.textColor=WTRegionColor(spec,self.dark,@"Accent") ?: WTElementColor(prefs,self.dark,@"candidateFocus",@"tint") ?: ink;
@@ -574,7 +575,18 @@ static NSDictionary *WTReferenceChrome(NSDictionary *display, NSString *panel) {
                 label.layer.cornerRadius=MIN(8*unit,row.size.height/2); label.clipsToBounds=YES;
             }
         }
-        if (WTIdleShowsRightAction(mode)) {
+        if (WTIdleShowsTools(mode,toolsVisible)) {
+            CGFloat pt = [(WTElementMetric(prefs, @"idleTools", @"iconSize") ?:
+                           WTDefaultMetric(@"idleTools", @"iconSize")) doubleValue];
+            CGFloat icon = MIN(MIN(row.size.height,arrow), pt * unit);
+            CGFloat dx = [WTElementMetric(prefs, @"idleTools", @"shiftX") doubleValue]*unit;
+            CGFloat dy = [WTElementMetric(prefs, @"idleTools", @"shiftY") doubleValue]*unit;
+            CGFloat x = CGRectGetMaxX(row)-arrow + WTIdleGlyphOrigin(arrow, icon, dx);
+            CGFloat y = CGRectGetMinY(row) + WTIdleGlyphOrigin(row.size.height, icon, dy-lift);
+            UIImage *custom = WTThemeImage(prefs, @"idleTools");
+            [self iconView:custom ?: ([UIImage systemImageNamed:WTIdleShortcutSymbol(prefs)] ?: [UIImage systemImageNamed:@"square.grid.2x2"]) ink:custom ? nil : ink
+                     frame:CGRectMake(x,y,icon,icon)];
+        } else if (WTIdleShowsRightAction(mode)) {
             UIImage *image=WTThemeImage(prefs,@"candidateExpand") ?: [self nativeIcon:@"icon_candidate_arrow"];
             CGFloat icon=MIN(row.size.height,[(WTElementMetric(prefs,@"candidateExpand",@"iconSize") ?: @16) doubleValue]*unit);
             [self iconView:image ink:ink frame:CGRectMake(CGRectGetMaxX(row)-arrow/2-icon/2,CGRectGetMidY(row)-icon/2,icon,icon)];

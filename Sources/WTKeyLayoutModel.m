@@ -107,6 +107,30 @@ NSDictionary *WTLocalKeyMap(NSDictionary *stored, NSArray<NSString *> *keys) {
     return local;
 }
 
+// Exact native IDs win. A fallback must be unique in both the saved and live
+// keys; do not bind duplicate resource names to an arbitrary key.
+id WTLocalKeyValue(NSDictionary *stored, NSString *key, NSArray<NSString *> *keys) {
+    if (!stored.count || !key.length || !keys.count) return nil;
+    id direct = stored[key];
+    if (direct) return [keys containsObject:key] ? direct : nil;
+    NSString *resource = WTResourceKeyID(key);
+    if (!resource) return nil;
+    id match = nil;
+    for (NSString *name in stored) {
+        if (![WTResourceKeyID(name) isEqual:resource]) continue;
+        if (match) return nil;
+        match = stored[name];
+    }
+    if (!match) return nil;
+    BOOL found = NO;
+    for (NSString *live in keys) {
+        if (![WTResourceKeyID(live) isEqual:resource]) continue;
+        if (found || ![live isEqual:key]) return nil;
+        found = YES;
+    }
+    return found ? match : nil;
+}
+
 NSArray<NSString *> *WTKeySwapPair(NSDictionary *swap, NSString *panel, NSArray<NSString *> *keys,
                                    NSDictionary<NSString *, NSString *> *roles) {
     NSArray *pair = swap[@"keys"];
@@ -204,8 +228,10 @@ NSString *WTLegendStorageKey(NSDictionary *entries, NSString *key) {
 
 NSNumber *WTKeyRadiusOverride(NSDictionary *keys, NSString *key) {
     if (!keys.count || !key.length) return nil;
+    NSNumber *radius = keys[key][@"radius"];
+    if (radius) return radius;
     NSString *resource = WTResourceKeyID(key);
-    return keys[key][@"radius"] ?: (resource ? keys[resource][@"radius"] : nil);
+    return resource ? keys[resource][@"radius"] : nil;
 }
 
 NSString *WTKeyShadowStorageKey(NSDictionary *keys, NSString *key) {
@@ -231,13 +257,18 @@ NSString *WTKeyFunctionSlot(NSString *key) {
 NSDictionary *WTValidatedShadow(id value) {
     if (![value isKindOfClass:NSDictionary.class]) return @{};
     NSMutableDictionary *style = [NSMutableDictionary new];
-    NSDictionary *limits = @{@"opacity":@[@0, @1], @"radius":@[@0, @20], @"spread":@[@0, @12],
-                             @"x":@[@-15, @15], @"y":@[@-15, @15], @"corner":@[@0, @32]};
+    static NSDictionary *limits;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        limits = @{@"opacity":@[@0, @1], @"radius":@[@0, @20], @"spread":@[@0, @12],
+                   @"x":@[@-15, @15], @"y":@[@-15, @15], @"corner":@[@0, @32]};
+    });
     for (NSString *metric in limits) {
         id number = value[metric];
         if (![number isKindOfClass:NSNumber.class]) continue;
         double n = [number doubleValue];
-        if (isfinite(n) && n >= [limits[metric][0] doubleValue] && n <= [limits[metric][1] doubleValue]) style[metric] = number;
+        NSArray *range = limits[metric];
+        if (isfinite(n) && n >= [range[0] doubleValue] && n <= [range[1] doubleValue]) style[metric] = number;
     }
     id follow = value[@"followCorner"];
     if ([follow isEqual:@YES] || [follow isEqual:@NO]) style[@"followCorner"] = follow;
@@ -310,8 +341,10 @@ CGRect WTKeyLayoutRect(id value) {
     CGFloat number[4];
     for (NSUInteger index = 0; index < 4; index++) {
         id part = value[index];
-        if (![part isKindOfClass:NSNumber.class] || !isfinite([part doubleValue])) return CGRectNull;
-        number[index] = [part doubleValue];
+        if (![part isKindOfClass:NSNumber.class]) return CGRectNull;
+        double n = [part doubleValue];
+        if (!isfinite(n)) return CGRectNull;
+        number[index] = n;
     }
     if (number[0] < 0 || number[1] < 0 || number[2] < .01 || number[3] < .01 ||
         number[0] + number[2] > 1.00001 || number[1] + number[3] > 1.00001) return CGRectNull;
@@ -322,25 +355,38 @@ NSArray<NSNumber *> *WTKeyLayoutRectValues(CGRect rect) {
     return @[@(rect.origin.x), @(rect.origin.y), @(rect.size.width), @(rect.size.height)];
 }
 
-NSDictionary *WTValidatedKeyLayouts(id value) {
+// Hit regions used to validate all layouts, allocate an intermediate tree,
+// and parse it again. Keep its original limits (48 panels / 96 valid keys)
+// even when a valid layout rectangle is too small to be a hit region.
+static NSDictionary *WTValidatedKeyRects(id value, BOOL hitAreas) {
     if (![value isKindOfClass:NSDictionary.class]) return @{};
     NSMutableDictionary *panels = [NSMutableDictionary new];
+    NSUInteger validPanels = 0;
     for (id panel in value) {
-        if (panels.count >= 48) break;
+        if (validPanels >= 48) break;
         if (![panel isKindOfClass:NSString.class] || ![panel length] || [panel length] > 32) continue;
         id contents = value[panel];
         if (![contents isKindOfClass:NSDictionary.class]) continue;
         NSMutableDictionary *keys = [NSMutableDictionary new];
+        NSUInteger validKeys = 0;
         for (id key in contents) {
-            if (keys.count >= 96) break;
+            if (validKeys >= 96) break;
             if (![key isKindOfClass:NSString.class] || ![key length] || [key length] > 96) continue;
             CGRect rect = WTKeyLayoutRect(contents[key]);
-            if (!CGRectIsNull(rect)) keys[key] = WTKeyLayoutRectValues(rect);
+            if (CGRectIsNull(rect)) continue;
+            ++validKeys;
+            if (!hitAreas || (rect.size.width >= .5 && rect.size.height >= .5)) keys[key] = WTKeyLayoutRectValues(rect);
         }
+        if (validKeys) ++validPanels;
         if (keys.count) panels[panel] = [keys copy];
     }
     return [panels copy];
 }
+
+NSDictionary *WTValidatedKeyLayouts(id value) {
+    return WTValidatedKeyRects(value, NO);
+}
+
 NSDictionary *WTValidatedRemovals(id value) {
     if (![value isKindOfClass:NSDictionary.class] || [value count] > 48) return @{};
     for (NSString *panel in value) {
@@ -365,17 +411,7 @@ NSDictionary *WTLocalRemovals(NSDictionary *stored, NSArray<NSString *> *keys) {
 // Touch rectangles are relative to the key itself. A skin can trim a key's
 // margins, but can never make that key intercept a neighboring key.
 NSDictionary *WTValidatedHitAreas(id value) {
-    NSDictionary *areas = WTValidatedKeyLayouts(value);
-    NSMutableDictionary *result = [NSMutableDictionary new];
-    for (NSString *panel in areas) {
-        NSMutableDictionary *valid = [NSMutableDictionary new];
-        for (NSString *key in areas[panel]) {
-            CGRect rect = WTKeyLayoutRect(areas[panel][key]);
-            if (rect.size.width >= .5 && rect.size.height >= .5) valid[key] = areas[panel][key];
-        }
-        if (valid.count) result[panel] = [valid copy];
-    }
-    return [result copy];
+    return WTValidatedKeyRects(value, YES);
 }
 
 CGRect WTKeyTouchFrame(CGRect frame, NSArray *area) {

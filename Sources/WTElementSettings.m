@@ -23,7 +23,7 @@
             self.options = [fixed arrayByAddingObjectsFromArray:WTObservedToolbarTools()];
         } else if (self.isCandidate) {
             self.options = @[@[@"candidateBar", @"候选栏与文字"], @[@"candidateFocus", @"选中候选框"],
-                             @[@"candidateExpand", @"展开箭头"]];
+                             @[@"candidateExpand", @"展开箭头"], @[@"idleTools", @"空闲候选栏快捷键"]];
         } else {
             self.options = @[@[@"shift", @"大小写"], @[@"numbers", @"数字与符号入口"], @[@"emoji", @"表情"],
                              @[@"comma", @"逗号"], @[@"at", @"@"], @[@"language", @"中英切换"],
@@ -146,6 +146,10 @@
     if (!self.element) {
         NSArray *option = self.options[index.row];
         cell.textLabel.text = option[1];
+        if ([option[0] isEqual:@"idleTools"]) {
+            cell.detailTextLabel.text = [self.values[WTIdleToolsVisible] isEqual:@NO] ? @"已隐藏" :
+                WTMetricSummary(self.values, @"idleTools", @"iconSize");
+        }
         if ([option[0] isEqual:@"toolbarVisible"]) {
             UISwitch *toggle = [UISwitch new];
             toggle.on = [self.values[WTToolbarBackgroundVisible] boolValue];
@@ -251,7 +255,7 @@
         NSArray *row = self.options[index.row];
         if ([row[0] isEqual:@"toolbarVisible"]) return;
         if ([row[0] isEqual:@"brand"]) detail = WTContentSettingsController(@"logo", self.values, save);
-        else if ([row[0] isEqual:@"candidateExpand"]) detail = WTDetailsController(row[0], self.values, save);
+        else if ([row[0] isEqual:@"candidateExpand"] || [row[0] isEqual:@"idleTools"]) detail = WTDetailsController(row[0], self.values, save);
         else detail = WTElementDetailController(self.category, row[0], row[1], self.values, save);
     } else if ([self isMetricSection:index.section]) {
         NSArray *row = self.metricRows[index.row];

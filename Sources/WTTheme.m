@@ -161,6 +161,7 @@ UIColor *WTElementColor(NSDictionary *settings, BOOL dark, NSString *element, NS
 }
 
 NSInteger WTMetricMinimum(NSString *metric) {
+    if ([metric isEqual:@"shiftX"] || [metric isEqual:@"shiftY"]) return -WTIdleOffsetLimit;
     if ([metric isEqual:@"offsetX"]) return -180;
     if ([metric isEqual:@"offsetY"]) return -30;
     if ([metric isEqual:@"size"]) return 16;
@@ -172,6 +173,7 @@ NSInteger WTMetricMinimum(NSString *metric) {
 }
 
 NSInteger WTMetricMaximum(NSString *metric) {
+    if ([metric isEqual:@"shiftX"] || [metric isEqual:@"shiftY"]) return WTIdleOffsetLimit;
     if ([metric isEqual:@"offsetX"]) return 180;
     if ([metric isEqual:@"offsetY"] || [metric isEqual:@"gap"]) return 30;
     if ([metric isEqual:@"size"]) return 44;

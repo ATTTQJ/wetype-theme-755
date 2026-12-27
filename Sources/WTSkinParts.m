@@ -59,13 +59,18 @@ NSDictionary *WTSkinCapturePart(NSString *part, NSDictionary *live) {
     }
     if ([part isEqual:@"bars"]) {
         NSDictionary *metrics = values[@"elementMetrics"];
-        if (metrics.count > 1024) return nil;
+        if (![metrics isKindOfClass:NSDictionary.class] || metrics.count > 1024 ||
+            !WTValidIdleToolsMetrics(metrics)) return nil;
         for (NSString *key in metrics) {
             NSNumber *n = metrics[key];
             if (!WTValidCaption(key) || ![n isKindOfClass:NSNumber.class] ||
                 !isfinite(n.doubleValue) || fabs(n.doubleValue) > 1024) return nil;
         }
-        return WTFields(values, @[@"elementMetrics", WTCandidateBackgroundVisible, WTToolbarBackgroundVisible]);
+        // Older bars parts are checked by exact dictionary equality.
+        NSArray *fields = @[@"elementMetrics", WTCandidateBackgroundVisible, WTToolbarBackgroundVisible];
+        for (NSString *key in @[WTIdleToolsVisible, WTIdleToolsTapAction, WTIdleToolsSwipeAction, WTIdleToolsFollowIcon])
+            if (live[key]) fields = [fields arrayByAddingObject:key];
+        return WTFields(values, fields);
     }
     if ([part isEqual:@"labels"]) {
         NSMutableDictionary *text = [WTFields(values, @[WTReturnMode, WTReturnText, WTReturnStatesKey,
@@ -83,6 +88,11 @@ NSDictionary *WTSkinCapturePart(NSString *part, NSDictionary *live) {
 
 static void WTMergeParts(NSMutableDictionary *settings, NSDictionary *parts) {
     if (parts[@"sound"]) settings[WTAudioGroups] = @{};
+    if (parts[@"bars"]) {
+        NSDictionary *defaults = WTDefaults();
+        for (NSString *key in @[WTIdleToolsVisible, WTIdleToolsTapAction, WTIdleToolsSwipeAction, WTIdleToolsFollowIcon])
+            if (!parts[@"bars"][key]) settings[key] = defaults[key];
+    }
     if (parts[@"layout"]) {
         settings[WTKeyHitAreas] = @{};
         settings[WTKeyRemovals] = @{};

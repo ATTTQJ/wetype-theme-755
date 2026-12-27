@@ -141,6 +141,10 @@ static void WTTestBackup(void) {
     source[WTSkinLayers] = @{@"5.light":@[WTTestLayer(sticker), text, WTTestLayer(cap)],
                              @"1.dark":@[WTTestLayer(sticker)], @"1.light":@[WTTestLayer(cap)]};
     source[WTExpandClipboard] = @YES;
+    source[WTIdleToolsVisible] = @NO;
+    source[WTIdleToolsTapAction] = @"voice";
+    source[WTIdleToolsSwipeAction] = @"clipboard";
+    source[WTIdleToolsFollowIcon] = @NO;
     source[WTSkinMotion] = WTTestMotion();
     source[WTSkinGlass] = @{@"panel":@1, @"keys":@2, @"function":@1};
     source[WTKeyAppearance] = @{@"5":@{@"ini:A":@{@"radius":@0, @"shadow":@{@"opacity":@0.35}}}};
@@ -150,7 +154,8 @@ static void WTTestBackup(void) {
     source[WTFunctionKeyCapScale] = @80;
     source[WTSpaceKeyCapScale] = @140;
     source[WTKeyCapOverrides] = @{@"5":@{@"ini:A":@137, @"ini:CHANGE":@60}};
-    source[WTIconAssets] = @{@"emoji":icon};
+    source[WTIconAssets] = @{@"emoji":icon, @"idleTools":icon};
+    source[@"elementMetrics"] = @{@"idleTools.iconSize":@24, @"idleTools.shiftX":@(-4), @"idleTools.shiftY":@3};
     source[WTFont] = @2;
     source[WTFontAsset] = font;
     source[WTFontLibrary] = @[font];
@@ -192,6 +197,11 @@ static void WTTestBackup(void) {
                   [restored[WTKeyCapOverrides] isEqual:source[WTKeyCapOverrides]] && !restored[WTRevision] && !restored[WTLiveApply],
                   @"portable settings round trip without a live revision");
         WTRequire(WTSameAssetBytes(icon, restored[WTIconAssets][@"emoji"]), @"icon payload survives");
+        WTRequire([restored[WTIdleToolsTapAction] isEqual:@"voice"] &&
+                  [restored[WTIdleToolsSwipeAction] isEqual:@"clipboard"] &&
+                  [restored[WTIdleToolsFollowIcon] isEqual:@NO], @"independent shortcut mappings survive every backup mode");
+        WTRequire([restored[WTIdleToolsVisible] isEqual:@NO] && WTSameAssetBytes(icon, restored[WTIconAssets][@"idleTools"]) &&
+                  [restored[@"elementMetrics"] isEqual:source[@"elementMetrics"]], @"idle tools icon, size and position survive");
         NSDictionary *effects = restored[WTSkinSurfaces];
         WTRequire([restored[WTKeyRemovals] isEqual:source[WTKeyRemovals]], @"removed keys independent of sound and font");
         WTRequire([restored[WTKeyHitAreas] isEqual:source[WTKeyHitAreas]], @"touch areas survive all four backup modes");
@@ -315,6 +325,10 @@ static void WTTestBackup(void) {
     WTRequire([restored[WTSkinLayers] isEqual:@{}], @"legacy backup defaults to no overlays");
     WTRequire([restored[WTSkinSurfaces] isEqual:@{}], @"legacy themes use plain colors");
     WTRequire([restored[WTExpandClipboard] isEqual:@NO], @"old backup defaults to native folding");
+    WTRequire([restored[WTIdleToolsVisible] isEqual:@YES], @"old backup shows idle tools by default");
+    WTRequire([restored[WTIdleToolsTapAction] isEqual:@"open"] &&
+              [restored[WTIdleToolsSwipeAction] isEqual:@"open"] &&
+              [restored[WTIdleToolsFollowIcon] isEqual:@YES], @"old backup keeps native default shortcut behavior");
     WTRequire(!WTKeyRadiusOverride(restored[WTKeyAppearance][@"5"], @"1:A"), @"legacy keys inherit global corner");
     WTRequire([restored[WTRadius] isEqual:@8] && [restored[WTKeyLayouts] isEqual:@{}] &&
               [restored[WTKeyShadowMode] isEqual:@YES] && [restored[WTFontAsset] isEqual:deviceFont] &&
@@ -457,9 +471,44 @@ static void WTTestBackup(void) {
     bad[@"settings"] = @{WTKeyHitAreas:@{@"5":@{@"1:A":@[@0,@0,@1,@.1]}}};
     WTWriteArchive(bad, legacy);
     WTRequire(!WTStageBackup(legacy, local, created, NULL, NULL), @"reject invalid touch regions");
+    bad[@"settings"] = @{WTIdleToolsVisible:@"no"};
+    WTWriteArchive(bad, legacy);
+    WTRequire(!WTStageBackup(legacy, local, created, NULL, NULL), @"reject malformed idle tools switch");
+    for (id malformed in @[@42, @"", @"arbitrarySelector:", @"toolbar.-12", @"toolbar.1x", @"control."]) {
+        bad[@"settings"] = @{WTIdleToolsTapAction:malformed};
+        WTWriteArchive(bad, legacy);
+        WTRequire(!WTStageBackup(legacy, local, created, NULL, NULL), @"reject invalid shortcut mapping");
+    }
+    WTRequire([WTIdleShortcutAction(@{WTIdleToolsTapAction:@"voice", WTIdleToolsSwipeAction:@"none"}, NO) isEqual:@"voice"] &&
+              [WTIdleShortcutAction(@{WTIdleToolsTapAction:@"voice", WTIdleToolsSwipeAction:@"none"}, YES) isEqual:@"none"] &&
+              [WTIdleShortcutSymbol(@{WTIdleToolsTapAction:@"voice"}) isEqual:@"mic"] &&
+              [WTIdleShortcutSymbol(@{WTIdleToolsTapAction:@"voice", WTIdleToolsFollowIcon:@NO}) isEqual:@"square.grid.2x2"],
+              @"mappings are independent and icon mode follows tap only");
+    WTRequire(WTValidIdleShortcutAction(@"toolbar.23") && WTValidIdleShortcutAction(@"control.设置") &&
+              WTValidIdleShortcutAction(@"translation") && !WTValidIdleShortcutAction(@"control.\n"),
+              @"native observed action IDs are data only");
     bad[@"settings"] = @{WTExpandClipboard:@"yes"};
     WTWriteArchive(bad, legacy);
     WTRequire(!WTStageBackup(legacy, local, created, NULL, NULL), @"reject invalid clipboard toggle");
+    WTRequire(!WTValidatedSettings(@{})[@"elementMetrics"][@"idleTools.iconSize"], @"legacy uses default tools glyph size");
+    WTRequire(WTValidIdleToolsMetrics(@{@"idleTools.iconSize":@19}) &&
+              WTValidIdleToolsMetrics(@{@"idleTools.shiftX":@(-12), @"idleTools.shiftY":@12}),
+              @"old tools settings and offset boundaries");
+    for (id delta in @[@(-13), @13, @"2"]) {
+        NSDictionary *invalid = @{@"elementMetrics":@{@"idleTools.shiftX":delta, @"idleTools.shiftY":@(-1)}};
+        WTRequire([WTValidatedSettings(invalid)[@"elementMetrics"] isEqual:@{@"idleTools.shiftY":@(-1)}] &&
+                  !WTValidIdleToolsMetrics(@{@"idleTools.shiftY":delta}), @"validate each position independently");
+        bad[@"settings"] = invalid;
+        WTWriteArchive(bad, legacy);
+        WTRequire(!WTStageBackup(legacy, local, created, NULL, NULL), @"reject invalid idle icon offset");
+    }
+    for (id size in @[@7, @37, @"24"]) {
+        NSDictionary *invalid = @{@"elementMetrics":@{@"idleTools.iconSize":size, @"emoji.iconSize":@20}};
+        WTRequire([WTValidatedSettings(invalid)[@"elementMetrics"] isEqual:@{@"emoji.iconSize":@20}], @"discard only bad size");
+        bad[@"settings"] = invalid;
+        WTWriteArchive(bad, legacy);
+        WTRequire(!WTStageBackup(legacy, local, created, NULL, NULL), @"reject bad tools icon size");
+    }
     bad[@"settings"] = @{WTIconAssets:@{@"emoji":icon}};
     WTWriteArchive(bad, legacy);
     error = nil;
@@ -961,8 +1010,13 @@ static void WTTestComponents(void) {
               [WTClickGroupForKey(@"ini:A") isEqual:@"typing"] && !WTClickGroupForKey(nil), @"click group routing");
     live[WTLogoKey] = @{@"text":@"Logo", WTLogoSystemFont:@YES};
     live[WTSpaceKey] = @{@"text":@"Space", WTCaptionFontFile:font[@"file"]};
-    live[WTIconAssets] = @{@"brand":@{@"hidden":@YES}, @"emoji":icon};
+    live[WTIconAssets] = @{@"brand":@{@"hidden":@YES}, @"emoji":icon, @"idleTools":icon};
+    live[@"elementMetrics"] = @{@"idleTools.iconSize":@26, @"idleTools.shiftX":@5, @"idleTools.shiftY":@(-7)};
     live[WTToolbarBackgroundVisible] = @NO;
+    live[WTIdleToolsVisible] = @NO;
+    live[WTIdleToolsTapAction] = @"translation";
+    live[WTIdleToolsSwipeAction] = @"none";
+    live[WTIdleToolsFollowIcon] = @NO;
     live[WTKeyLayouts] = @{@"5":@{@"1:A":@[@0,@0,@.1,@.15]}};
     live[WTKeyRemovals] = @{@"5":@{@"ini:CHANGE":@"space"}};
     live[WTKeyHitAreas] = @{@"5":@{@"1:A":@[@.1,@0,@.8,@1]}};
@@ -973,6 +1027,14 @@ static void WTTestComponents(void) {
     for (NSString *name in @[@"layout", @"sound", @"font", @"icons", @"labels", @"bars"])
         parts[name] = WTSkinCapturePart(name, live);
     WTRequire(parts.count == 6 && WTSkinPartAssets(parts).count == 4, @"only referenced media");
+    NSMutableDictionary *legacyBars = [parts[@"bars"] mutableCopy], *legacyTarget = [live mutableCopy];
+    [legacyBars removeObjectsForKeys:@[WTIdleToolsVisible, WTIdleToolsTapAction, WTIdleToolsSwipeAction, WTIdleToolsFollowIcon]];
+    WTRequire(WTSkinPartAssets(@{@"bars":legacyBars}) != nil, @"accept pre-toggle bars");
+    WTApplySkinParts(legacyTarget, @{@"bars":legacyBars});
+    WTRequire([legacyTarget[WTIdleToolsVisible] isEqual:@YES] &&
+              [legacyTarget[WTIdleToolsTapAction] isEqual:@"open"] &&
+              [legacyTarget[WTIdleToolsSwipeAction] isEqual:@"open"] &&
+              [legacyTarget[WTIdleToolsFollowIcon] isEqual:@YES], @"legacy bars default to the four-grid behavior");
     source[WTSkinParts] = [parts copy];
     source[WTSkinGlass] = @{@"keys":@2, @"function":@1};
     WTRequire([doc edit:source error:NULL] && [doc undo:NULL] && ![doc.style[WTSkinParts] count] &&
@@ -1012,7 +1074,11 @@ static void WTTestComponents(void) {
         return WTSameAssetBytes(font, settings[WTFontAsset]) && WTSameAssetBytes(audio, settings[WTAudioAsset]) &&
                WTSameAssetBytes(special, settings[WTAudioGroups][@"space"]) &&
                [settings[WTAudioGroups][@"space"] isEqual:settings[WTAudioGroups][@"return"]] &&
-               [settings[WTAudioLibrary] count] == 2 && WTSameAssetBytes(icon, settings[WTIconAssets][@"emoji"]);
+               [settings[WTAudioLibrary] count] == 2 && WTSameAssetBytes(icon, settings[WTIconAssets][@"emoji"]) &&
+               [settings[WTIdleToolsVisible] isEqual:@NO] && WTSameAssetBytes(icon, settings[WTIconAssets][@"idleTools"]) &&
+               [settings[WTIdleToolsTapAction] isEqual:@"translation"] && [settings[WTIdleToolsSwipeAction] isEqual:@"none"] &&
+               [settings[WTIdleToolsFollowIcon] isEqual:@NO] &&
+               [settings[@"elementMetrics"] isEqual:live[@"elementMetrics"]];
     } error:NULL], @"publish fresh IDs only on apply");
     source[WTSkinParts] = @{@"labels":parts[@"labels"], @"sound":parts[@"sound"]};
     NSDictionary *partial = WTSkinMergedSettings(device, source);

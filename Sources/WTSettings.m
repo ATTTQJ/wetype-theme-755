@@ -377,7 +377,7 @@ static WTSettingsRoute WTMenuRoute(NSIndexPath *path) { return [WTMenuGroups()[p
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (!section) return WTStoreAvailable() ? @"皮肤库中编辑的是草稿，点「应用」才会替换当前外观。" : @"当前签名缺少可用的主题共享容器。";
-    if (section == 3) return @"开启常驻候选后，无正在输入的拼音时也优先显示原生联想；无联想时显示常用词，可左右滑动；关闭常驻候选可恢复工具栏。";
+    if (section == 3) return @"空闲时优先显示原生联想。显示常用词时，左右滑动选词，下拉展开全部工具。右侧快捷键的点击和下滑可分别自定义，长按仍打开剪贴板。";
     if (section == 5) return @"独立于皮肤。切换皮肤不会覆盖这些设置。";
     if (section == 6) return @"重新唤起只关闭并重新打开试打键盘，不重启主程序。";
     return nil;

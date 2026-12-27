@@ -8,4 +8,5 @@ typedef NS_OPTIONS(NSUInteger, WTLegendMask) {
 // explicitly requests hiding. Never change the underlying input item.
 WTLegendMask WTUpdateKeyLegends(UIView *host, CGRect frame, NSDictionary *legend, NSDictionary *settings,
                                  NSString *main, NSString *hint, UIColor *tint, BOOL dark);
+void WTSetLegendsHidden(UIView *host, BOOL hidden);
 NSDictionary *WTLegendDefaults(NSString *role);

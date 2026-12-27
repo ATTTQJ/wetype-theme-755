@@ -12,20 +12,53 @@ static inline int WTIdleNativeFree(int knownEmpty, int pending, int words, int o
     return knownEmpty && !pending && !words && !occupied;
 }
 static inline WTIdleMode WTIdleResolve(int enabled, long panel, int headerAvailable, int nativeVisible,
-                                      int knownFree, int temporaryTools) {
+                                      int knownFree) {
     if (!enabled || !headerAvailable || !WTIdleChineseBoard(panel)) return WTIdleHostHeader;
     if (nativeVisible) return WTIdleNativeCandidates;
-    if (knownFree && !temporaryTools) return WTIdleStarterCandidates;
+    if (knownFree) return WTIdleStarterCandidates;
     return WTIdleHostHeader;
 }
-// Only a real composition/prediction row owns a right-side action.
+// An idle tool switch is distinct from the native expand arrow.
+static inline int WTIdleShowsTools(WTIdleMode mode, int visible) {
+    return visible && mode == WTIdleStarterCandidates;
+}
+// A downward gesture beginning inside the shortcut key is independent of
+// candidate-lane pull-down. Do not handle drags sideways, up, or short flicks.
+static inline int WTIdleShortcutDown(double x, double y, double threshold) {
+    if (x < 0) x = -x;
+    return y >= threshold && y > x * 1.2;
+}
+// Keep only the hidden keyboard logo and toolbar out of transitions.
+// The panel's own back button and controls are independent.
+static inline int WTIdleSkipHeaderTransition(int ownsHeader, int sameView) {
+    return ownsHeader && sameView;
+}
+// Closing the native panel puts its transition views back in the header.
+// Ownership may be unchanged even though the views and their alpha changed.
+static inline int WTIdleNeedsChromeSync(int wasOwned, int owned, int panelReturned) {
+    return wasOwned != owned || (panelReturned && owned);
+}
+static inline int WTIdleHidesToolbar(int candidates, int themeHidden) {
+    return candidates || themeHidden;
+}
 static inline int WTIdleShowsRightAction(WTIdleMode mode) {
     return mode == WTIdleNativeCandidates;
 }
-static inline double WTIdleCandidateWidth(WTIdleMode mode, double width, double rightActionWidth) {
+static inline double WTIdleCandidateWidth(WTIdleMode mode, double width, double rightActionWidth, int toolsVisible) {
     if (!(width > 0)) return 0;
-    if (!WTIdleShowsRightAction(mode) || !(rightActionWidth > 0)) return width;
+    if ((!WTIdleShowsRightAction(mode) && !WTIdleShowsTools(mode, toolsVisible)) || !(rightActionWidth > 0)) return width;
     return width > rightActionWidth ? width-rightActionWidth : 0;
+}
+// Native candidate cells place the visible characters about 3.5 pt above
+// the band midpoint. Local fallback buttons center their titles instead.
+static inline double WTIdleWordLift(int nativeRow, double unit) {
+    return nativeRow ? 3.5 * unit : 0;
+}
+static inline double WTIdleGlyphOrigin(double extent, double side, double shift) {
+    double room = extent - side;
+    if (!(room > 0)) return 0;
+    double origin = room / 2 + shift;
+    return origin < 0 ? 0 : origin > room ? room : origin;
 }
 static inline double WTIdleScrollContentWidth(double available, unsigned long long wordCount, double wordWidth) {
     double required = wordCount * wordWidth;

@@ -29,11 +29,13 @@ static void (*WTOriginalInputLayout)(id, SEL);
 static void (*WTOriginalBottomPanelAnimating)(UIView *, SEL, BOOL);
 static BOOL WTKeyboardViewFlag(id view, SEL selector);
 static void (*WTOriginalControlCenterLayout)(UIView *, SEL);
+static void (*WTOriginalControlCenterDidHide)(UIView *, SEL);
+static void (*WTOriginalCenterTransitions)(UIView *, SEL, UIView *, UIView *);
 static void (*WTOriginalLogoHidden)(UIButton *, SEL, BOOL);
 static void (*WTOriginalLogoAlpha)(UIButton *, SEL, CGFloat);
 static __weak UIButton *WTMainLogoButton;
-// Chrome ownership and the optional tool detour belong to a particular keyboard instance.
-static char WTIdleOwnsChromeKey, WTIdleToolsKey;
+// Chrome ownership belongs to a particular keyboard instance.
+static char WTIdleOwnsChromeKey;
 static char WTIdleRowKey, WTIdlePendingKey, WTIdleCachedRowKey;
 static void WTIdleRemoveRow(UIView *input);
 static void WTTrimHiddenIdleRow(UIView *input);
@@ -85,7 +87,7 @@ static char WTNativeLogoImageKey;
 static char WTLogoOverlayKey;
 static char WTLogoHostOverlayKey;
 static char WTLogoHighlightKey;
-static char WTSpaceOverlayKey;
+static char WTSpaceOverlayKey, WTSpaceLabelOpacityKey;
 static char WTToolbarBackgroundImagesKey;
 static void WTLayoutSpace(UIView *key);
 static void WTToolbarButton(id view, NSString *slot);
@@ -595,6 +597,7 @@ static void WTUpdateReturnIcon(UIView *key) {
                                CGRectGetMidY(key.bounds) - height / 2, width, height);
     UIColor *tint = WTKeySpecificTint(key) ?: WTBackArrowTint(key);
     overlay.image = tint ? [custom imageWithTintColor:tint renderingMode:UIImageRenderingModeAlwaysOriginal] : custom;
+    overlay.hidden = WTKeyContentHidden(key);
     overlay.alpha = label.alpha;
     label.hidden = YES;
 }
@@ -1292,7 +1295,6 @@ static void WTDrawCaption(UIView *overlay, NSString *text, UIFont *font, UIImage
 }
 
 static void WTLayoutSpace(UIView *key) {
-    static char labelOpacity;
     UIView *overlay = objc_getAssociatedObject(key, &WTSpaceOverlayKey);
     if (!overlay && (!WTOn() || ![WTCurrent[WTSpaceKey][@"mode"] integerValue])) return;
     if (!overlay && ![WTFunctionSlot(key) isEqual:@"space"]) return;
@@ -1305,7 +1307,9 @@ static void WTLayoutSpace(UIView *key) {
     UIView *native = WTObject(key, NSSelectorFromString(@"label"));
     if ((!text.length && !glyph) || CGRectIsEmpty(key.bounds)) {
         [overlay removeFromSuperview];
-        WTShowNativeCaption(native, &labelOpacity, YES);
+        if (WTKeyContentHidden(key))
+            objc_setAssociatedObject(native, &WTSpaceLabelOpacityKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        else WTShowNativeCaption(native, &WTSpaceLabelOpacityKey, YES);
         return;
     }
 
@@ -1330,7 +1334,34 @@ static void WTLayoutSpace(UIView *key) {
                     WTTintForView(key) ?: UIColor.labelColor;
     UIColor *icon = WTElementColor(WTCurrent, dark, @"spaceContent", @"tint");
     WTDrawCaption(overlay, text, font, glyph, tint, icon, iconSize, gap);
-    WTShowNativeCaption(native, &labelOpacity, NO);
+    overlay.hidden = WTKeyContentHidden(key);
+    if (!overlay.hidden) WTShowNativeCaption(native, &WTSpaceLabelOpacityKey, NO);
+}
+
+BOOL WTKeyContentHidden(UIView *key) {
+    return WTKeyboardViewFlag(key, NSSelectorFromString(@"hidesContent"));
+}
+
+// Both 755 and 759 write content and key alpha directly here, even when
+// ending/cancelling a cursor drag requires no further layout. Synchronize
+// only existing overlays and masks, in the same transaction as the host.
+static void (*WTOriginalHidesContent)(UIView *, SEL, BOOL);
+static void WTKeyHidesContent(UIView *key, SEL selector, BOOL hidden) {
+    WTOriginalHidesContent(key, selector, hidden);
+    WTLayoutKeyContentChanged(key, hidden);
+    UIView *space = objc_getAssociatedObject(key, &WTSpaceOverlayKey);
+    if (space && space.superview == key) {
+        space.hidden = hidden;
+        if (!hidden) WTShowNativeCaption(WTObject(key, NSSelectorFromString(@"label")), &WTSpaceLabelOpacityKey, NO);
+    }
+    UIImageView *icon = objc_getAssociatedObject(key, &WTReturnImageKey);
+    if (icon) {
+        icon.hidden = hidden;
+        if (!hidden) {
+            UIView *label = WTObject(key, NSSelectorFromString(@"label"));
+            if ([label isKindOfClass:UIView.class]) icon.alpha = label.alpha;
+        }
+    }
 }
 
 static void WTSetLogoHighlightHidden(UIButton *button, BOOL hidden) {
@@ -1543,9 +1574,11 @@ static BOOL WTLogoPointInside(UIButton *button, SEL selector, CGPoint point, UIE
     return CGRectContainsPoint(CGRectInset(overlay.bounds, -4, 0), [overlay convertPoint:point fromView:button]);
 }
 
+static void WTIdleObserveControlCenter(UIView *center);
 static void WTControlCenterLayout(UIView *view, SEL selector) {
     WTOriginalControlCenterLayout(view, selector);
     WTToolbarButton(WTObject(view, NSSelectorFromString(@"backButton")), @"brandBack");
+    WTIdleObserveControlCenter(view);
 }
 
 static BOOL WTSameToolbarImage(UIImage *first, UIImage *second) {
@@ -1819,8 +1852,8 @@ static void WTBarLayout(UIView *bar, SEL selector) {
     NSDictionary *spec = WTRegion(@"toolbar");
     UIView *owner = spec.count ? WTLogoAncestor(bar, @"WBMainInputView") : nil;
     if (!owner) spec = nil;
-    BOOL hidden = [spec[@"hidden"] boolValue] ||
-        (objc_getAssociatedObject(owner, &WTIdleOwnsChromeKey) != nil);
+    BOOL hidden = WTIdleHidesToolbar(objc_getAssociatedObject(owner, &WTIdleOwnsChromeKey) != nil,
+                                    [spec[@"hidden"] boolValue]);
     WTRegionSuppress(bar, hidden, NO);
     UIColor *fill = nil;
     if (!hidden && !WTHideToolbarBackground() && spec.count) {
@@ -1902,62 +1935,10 @@ static void WTTextChange(id controller, SEL selector, id document) {
     WTCheckReturnState();
 }
 
-static char WTPendingStyleKey, WTCompactKey;
-static Class WTPendingClass;
-static void (*WTOriginalPendingLayout)(UIView *, SEL);
-static void (*WTOriginalPendingUpdate)(UIView *, SEL, id);
+// The host owns the entire pending composition line, including its attributed
+// text, compression and selected ranges in both collapsed and expanded mode.
+static char WTCompactKey;
 static void (*WTOriginalTopLayout)(UIView *, SEL);
-
-static void WTStylePending(UIView *view) {
-    UILabel *label = WTObject(view, NSSelectorFromString(@"label"));
-    if (![label isKindOfClass:UILabel.class]) return;
-    NSArray *previous = objc_getAssociatedObject(label, &WTPendingStyleKey);
-    NSAttributedString *current = label.attributedText;
-    BOOL ours = previous && [current isEqualToAttributedString:previous[1]];
-    NSAttributedString *original = ours ? previous[0] : current;
-    id model = WTObject(view, NSSelectorFromString(@"pendingInput"));
-    SEL rangeSEL = NSSelectorFromString(@"greenRange");
-    Method method = model ? class_getInstanceMethod(object_getClass(model), rangeSEL) : NULL;
-    NSRange range = NSMakeRange(NSNotFound, 0);
-    if (WTOn() && original.length && method && !strcmp(method_getTypeEncoding(method), "{_NSRange=QQ}16@0:8"))
-        range = ((NSRange (*)(id, SEL))objc_msgSend)(model, rangeSEL);
-    // Style a display copy only. Keep the IME string, composition indices and selection unchanged.
-    if (!range.length || range.location != 0 || range.length >= original.length) {
-        if (ours) label.attributedText = original;
-        if (previous) objc_setAssociatedObject(label, &WTPendingStyleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
-    NSDictionary *spec = WTRegion(@"candidate");
-    BOOL dark = WTDark(view);
-    UIColor *ink = WTRegionColor(spec, dark, @"Ink") ?: WTElementColor(WTCurrent, dark, @"candidateBar", @"tint") ?:
-        (dark ? UIColor.whiteColor : UIColor.blackColor);
-    UIColor *selected = WTRegionColor(spec, dark, @"Selected") ?: ink;
-    UIColor *pending = WTRegionColor(spec, dark, @"Pending") ?: ink;
-    NSNumber *gap = spec[@"spacing"] ?: @3;
-    NSArray *stamp = @[@(range.length), selected, pending, gap];
-    if (ours && [previous[2] isEqual:stamp]) return;
-    NSMutableAttributedString *styled = [original mutableCopy];
-    [styled addAttribute:NSForegroundColorAttributeName value:selected range:range];
-    [styled addAttribute:NSForegroundColorAttributeName value:pending range:NSMakeRange(range.length, original.length-range.length)];
-    NSRange last = [original.string rangeOfComposedCharacterSequenceAtIndex:range.length-1];
-    if (NSMaxRange(last) == range.length) [styled addAttribute:NSKernAttributeName value:gap range:last];
-    label.attributedText = styled;
-    objc_setAssociatedObject(label, &WTPendingStyleKey, @[original, [styled copy], stamp], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-static void WTPendingLayout(UIView *view, SEL selector) {
-    WTOriginalPendingLayout(view, selector);
-    WTStylePending(view);
-}
-
-static void WTPendingUpdate(UIView *view, SEL selector, id value) {
-    WTOriginalPendingUpdate(view, selector, value);
-    WTStylePending(view);
-    NSDictionary *toolbar = WTRegion(@"toolbar");
-    if ([toolbar[@"idle"] boolValue]) WTIdleNativeChanged(WTObject(WTInputRoot, NSSelectorFromString(@"topBar")));
-    if (!WTTopGapHasConfiguredCap() && [toolbar[@"compact"] doubleValue] > 0 &&
-        [toolbar[@"hidden"] boolValue] && [toolbar[@"logoHidden"] boolValue]) [WTInputRoot setNeedsLayout];
-}
 
 // These selectors belong to the WeType view hosting, not UIKit's document proxy.
 // hasText does not include uncommitted pinyin. Do not inspect or log document contents.
@@ -2024,19 +2005,28 @@ static BOOL WTNativeCandidateVisible(UIView *bar) {
     return WTIdleHasWords(candidate, @"candidateWords") || WTIdleHasWords(bar, @"candidateWords");
 }
 
-static void WTIdleSetChrome(UIView *input, UIView *bar, BOOL owned) {
-    if (!input || owned == (objc_getAssociatedObject(input, &WTIdleOwnsChromeKey) != nil)) return;
-    objc_setAssociatedObject(input, &WTIdleOwnsChromeKey, owned ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    UIButton *logo = WTObject(input, NSSelectorFromString(@"logoButton"));
-    if ([logo isKindOfClass:NSClassFromString(@"WBButton")]) WTApplyLogoSuppression(logo, input);
-    BOOL hide = owned || [WTRegion(@"toolbar")[@"hidden"] boolValue];
+static void WTIdleRefreshTools(UIView *bar, BOOL owned) {
+    BOOL hide = WTIdleHidesToolbar(owned, [WTRegion(@"toolbar")[@"hidden"] boolValue]);
     UIView *tools = WTObject(bar, NSSelectorFromString(@"toolBar"));
-    if ([tools isKindOfClass:WTFunctionToolbarClass]) WTRegionSuppress(tools, hide, NO);
+    // WeType can reparent this toolbar into its expanded control center.
+    if ([tools isKindOfClass:WTFunctionToolbarClass])
+        WTRegionSuppress(tools, hide && [tools isDescendantOfView:bar], NO);
     for (UIView *child in bar.subviews) {
         if ([child isKindOfClass:WTFunctionToolbarClass]) WTRegionSuppress(child, hide, NO);
         else if (child == tools) for (UIView *nested in child.subviews)
             if ([nested isKindOfClass:WTFunctionToolbarClass]) WTRegionSuppress(nested, hide, NO);
     }
+}
+
+static void WTIdleSetChrome(UIView *input, UIView *bar, BOOL owned, BOOL panelReturned) {
+    if (!input) return;
+    BOOL wasOwned = objc_getAssociatedObject(input, &WTIdleOwnsChromeKey) != nil;
+    if (!WTIdleNeedsChromeSync(wasOwned, owned, panelReturned)) return;
+    if (wasOwned != owned)
+        objc_setAssociatedObject(input, &WTIdleOwnsChromeKey, owned ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UIButton *logo = WTObject(input, NSSelectorFromString(@"logoButton"));
+    if ([logo isKindOfClass:NSClassFromString(@"WBButton")]) WTApplyLogoSuppression(logo, input);
+    WTIdleRefreshTools(bar, owned);
 }
 
 static void WTIdleDetachRow(UIView *input) {
@@ -2049,7 +2039,7 @@ static void WTIdleDetachRow(UIView *input) {
 
 static void WTIdleRemoveRow(UIView *input) {
     WTIdleDetachRow(input);
-    WTIdleSetChrome(input, WTObject(input, NSSelectorFromString(@"topBar")), NO);
+    WTIdleSetChrome(input, WTObject(input, NSSelectorFromString(@"topBar")), NO, NO);
 }
 static void WTIdleReleaseCachedRow(UIView *input) {
     WTIdleRemoveRow(input);
@@ -2058,12 +2048,11 @@ static void WTIdleReleaseCachedRow(UIView *input) {
     objc_setAssociatedObject(input,&WTIdleCachedRowKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static WTIdleMode WTIdleCurrentMode(UIView *input, UIView *bar, id host, BOOL available, BOOL nativeFree) {
+static WTIdleMode WTIdleCurrentMode(UIView *bar, id host, BOOL available, BOOL nativeFree) {
     if (![WTRegion(@"toolbar")[@"idle"] boolValue] || !available) return WTIdleHostHeader;
     NSInteger panel = WTIdlePanel(host);
     BOOL native = !nativeFree && WTNativeCandidateVisible(bar);
-    return WTIdleResolve(1, panel, available, native, nativeFree,
-                         objc_getAssociatedObject(input, &WTIdleToolsKey) != nil);
+    return WTIdleResolve(1, panel, available, native, nativeFree);
 }
 
 static void WTIdleNativeChanged(UIView *bar) {
@@ -2074,11 +2063,11 @@ static void WTIdleNativeChanged(UIView *bar) {
     id host = WTIdleHost(bar);
     BOOL available = WTIdleHeaderAvailable(input, bar);
     BOOL nativeFree = available && WTHeaderIsFree(input, bar, host);
-    WTIdleMode mode = WTIdleCurrentMode(input,bar,host,available,nativeFree);
+    WTIdleMode mode = WTIdleCurrentMode(bar,host,available,nativeFree);
     UIView *row = objc_getAssociatedObject(input, &WTIdleRowKey);
     if (mode != WTIdleStarterCandidates) {
         if (row) WTIdleDetachRow(input);
-        WTIdleSetChrome(input,bar,mode == WTIdleNativeCandidates);
+        WTIdleSetChrome(input,bar,mode == WTIdleNativeCandidates,NO);
     } else if (!row) {
         [input setNeedsLayout];
     }
@@ -2087,20 +2076,22 @@ static void WTIdleNativeChanged(UIView *bar) {
 static void (*WTOriginalTopPending)(UIView *,SEL,id);
 static void WTTopPending(UIView *bar, SEL selector, id model) {
     // setPendingInput: also runs when WeType composes inline and does not create a pending-input view.
-    BOOL enabled = [WTRegion(@"toolbar")[@"idle"] boolValue];
+    NSDictionary *toolbar = WTRegion(@"toolbar");
+    BOOL idle = [toolbar[@"idle"] boolValue];
+    BOOL compact = [toolbar[@"compact"] doubleValue] > 0 && [toolbar[@"hidden"] boolValue] &&
+                   [toolbar[@"logoHidden"] boolValue] && !WTTopGapHasConfiguredCap();
+    BOOL enabled = idle || compact;
     NSString *text = enabled ? WTObject(model, NSSelectorFromString(@"fullPlain")) : nil;
     if (![text isKindOfClass:NSString.class] || !text.length)
         text = enabled ? WTObject(model, NSSelectorFromString(@"plain")) : nil;
     BOOL pending = [text isKindOfClass:NSString.class] && text.length;
     if (pending != (objc_getAssociatedObject(bar, &WTIdlePendingKey) != nil))
         objc_setAssociatedObject(bar, &WTIdlePendingKey, pending ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (pending && bar == WTObject(WTInputRoot, NSSelectorFromString(@"topBar"))) {
-        if (objc_getAssociatedObject(WTInputRoot, &WTIdleToolsKey))
-            objc_setAssociatedObject(WTInputRoot, &WTIdleToolsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (pending && bar == WTObject(WTInputRoot, NSSelectorFromString(@"topBar")))
         WTIdleDetachRow(WTInputRoot);
-    }
     WTOriginalTopPending(bar,selector,model);
-    if (enabled) WTIdleNativeChanged(bar);
+    if (idle) WTIdleNativeChanged(bar);
+    if (compact && bar == WTObject(WTInputRoot, NSSelectorFromString(@"topBar"))) [WTInputRoot setNeedsLayout];
 }
 
 static void (*WTOriginalTopState)(UIView *,SEL);
@@ -2187,7 +2178,7 @@ static void WTIdleSelectionFeedback(id host) {
 }
 @end
 
-@interface WTIdleStrip : UIView {
+@interface WTIdleStrip : UIView <UIGestureRecognizerDelegate> {
 @public
     int _selecting;
 }
@@ -2197,6 +2188,11 @@ static void WTIdleSelectionFeedback(id host) {
 @property(nonatomic,strong) UIScrollView *scroller;
 @property(nonatomic,strong) UIStackView *words;
 @property(nonatomic,strong) NSArray<UIButton *> *wordButtons;
+@property(nonatomic,strong) UIButton *toolsButton;
+@property(nonatomic,strong) UIImageView *toolsGlyph;
+@property(nonatomic,strong) UIPanGestureRecognizer *shortcutSwipe;
+@property(nonatomic) CGFloat toolsSize;
+@property(nonatomic) CGPoint toolsOffset;
 @property(nonatomic,strong) UIColor *lastInk;
 @property(nonatomic,weak) NSDictionary *styledSettings;
 @property(nonatomic) UIUserInterfaceStyle styledStyle;
@@ -2205,6 +2201,8 @@ static void WTIdleSelectionFeedback(id host) {
 @end
 
 static void WTIdleSelectWord(UIView *input, WTIdleStrip *row, NSString *word);
+static void WTIdleOpenTools(WTIdleStrip *row, BOOL clipboard);
+static void WTIdleDispatchShortcut(WTIdleStrip *row, NSString *action);
 
 @implementation WTIdleStrip
 // WBCandidateView delegate (same selectors/arguments as WBTopBar in 755 and 759).
@@ -2234,22 +2232,68 @@ static void WTIdleSelectWord(UIView *input, WTIdleStrip *row, NSString *word);
         _words = [UIStackView new];
         _words.distribution = UIStackViewDistributionFillEqually;
         [_scroller addSubview:_words]; [self addSubview:_scroller];
-        // Idle uses the complete horizontal lane. No right-side button or expanded
-        // panel is installed, so these touches can only reach candidates/scrolling.
+        _toolsButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        _toolsGlyph = [UIImageView new];
+        _toolsGlyph.userInteractionEnabled = NO;
+        _toolsGlyph.contentMode = UIViewContentModeScaleAspectFit;
+        [_toolsButton addSubview:_toolsGlyph];
+        _toolsButton.accessibilityLabel = @"展开全部工具";
+        _toolsButton.accessibilityHint = @"长按打开剪贴板";
+        [_toolsButton addTarget:self action:@selector(openTools) forControlEvents:UIControlEventTouchUpInside];
+        UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc] initWithTarget:self
+            action:@selector(openClipboard:)];
+        hold.minimumPressDuration = .42;
+        hold.cancelsTouchesInView = YES;
+        [_toolsButton addGestureRecognizer:hold];
+        // A pan belongs only to the button, not to the candidate renderer.
+        _shortcutSwipe = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(swipeShortcut:)];
+        _shortcutSwipe.maximumNumberOfTouches = 1;
+        _shortcutSwipe.cancelsTouchesInView = YES;
+        _shortcutSwipe.delaysTouchesEnded = YES;
+        _shortcutSwipe.delegate = self;
+        [_toolsButton addGestureRecognizer:_shortcutSwipe];
+        [self addSubview:_toolsButton];
     }
     return self;
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = CGRectGetWidth(self.bounds), h = MIN(CGRectGetHeight(self.bounds),self.headerHeight);
-    if (self.nativeRender) self.nativeRender.frame = CGRectMake(0,0,w,h);
-    CGFloat available = WTIdleCandidateWidth(WTIdleStarterCandidates,w,40);
+    CGFloat available = WTIdleCandidateWidth(WTIdleStarterCandidates,w,44,!self.toolsButton.hidden);
+    self.toolsButton.frame = CGRectMake(available,0,w-available,h);
+    CGFloat side = MIN(self.toolsSize, MIN(w-available,h));
+    CGFloat lift = WTIdleWordLift(self.nativeRender != nil, 1);
+    self.toolsGlyph.frame = CGRectMake(WTIdleGlyphOrigin(w-available, side, self.toolsOffset.x),
+                                      WTIdleGlyphOrigin(h, side, self.toolsOffset.y-lift), side, side);
+    if (self.nativeRender) self.nativeRender.frame = CGRectMake(0,0,available,h);
     self.scroller.frame = CGRectMake(0,0,available,h);
     UIButton *first = self.words.arrangedSubviews.firstObject;
     CGFloat minWidth = MAX(32,ceil(first.titleLabel.font.pointSize)+12);
     CGFloat content = WTIdleScrollContentWidth(available,self.words.arrangedSubviews.count,minWidth);
     self.words.frame = CGRectMake(0,0,content,h);
     self.scroller.contentSize = CGSizeMake(content,h);
+}
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gesture {
+    if (gesture != self.shortcutSwipe) return YES;
+    CGPoint motion = [self.shortcutSwipe translationInView:self];
+    if (motion.x == 0 && motion.y == 0) motion = [self.shortcutSwipe velocityInView:self];
+    return WTIdleShortcutDown(motion.x, motion.y, 0);
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)other {
+    // Give a button-originating downward pan priority over the known host
+    // control-center pan. Candidate touches never reach this recognizer.
+    UIView *root = WTLogoAncestor(self, @"WBRootInputView");
+    return gesture == self.shortcutSwipe && root && other.view == root &&
+        [other isKindOfClass:UIPanGestureRecognizer.class];
+}
+- (void)openTools { WTIdleDispatchShortcut(self, WTIdleShortcutAction(WTCurrent, NO)); }
+- (void)swipeShortcut:(UIPanGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateEnded) return;
+    CGPoint motion = [gesture translationInView:self];
+    if (WTIdleShortcutDown(motion.x, motion.y, 20)) WTIdleDispatchShortcut(self, WTIdleShortcutAction(WTCurrent, YES));
+}
+- (void)openClipboard:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state == UIGestureRecognizerStateBegan) WTIdleOpenTools(self, YES);
 }
 @end
 
@@ -2305,11 +2349,11 @@ static void WTIdleInstallNativeRenderer(WTIdleStrip *row, id host) {
     if (!renderer) { row.attemptedNative = YES; return; }
     if (![host isKindOfClass:NSClassFromString(@"WBRootViewManager")]) return;
     row.attemptedNative = YES;
-    CGRect frame = CGRectMake(0,0,row.bounds.size.width,row.headerHeight);
+    CGRect frame = CGRectMake(0,0,WTIdleCandidateWidth(WTIdleStarterCandidates,row.bounds.size.width,44,!row.toolsButton.hidden),row.headerHeight);
     UIView *view = [[renderer alloc] initWithFrame:frame];
     if (!view || ![view isKindOfClass:renderer]) return;
     view.hidden = YES;
-    [row addSubview:view];
+    [row insertSubview:view belowSubview:row.toolsButton];
     // UIView's Hosting category obtains context through the responder chain. Refuse
     // to use this renderer without the same live keyboard host as the native row.
     if (WTObject(WTObject(view,NSSelectorFromString(@"context")),NSSelectorFromString(@"hosting")) != host) {
@@ -2355,13 +2399,223 @@ static void WTIdleInstallNativeRenderer(WTIdleStrip *row, id host) {
         [view removeFromSuperview]; row.nativeRender = nil; return;
     }
     row.scroller.hidden = YES;
+    [row setNeedsLayout];
 }
 
 
 static BOOL WTIdleStillOwns(UIView *input, WTIdleStrip *row, UIView *bar, id host) {
     if (!input || !row.window || input != WTInputRoot || row != objc_getAssociatedObject(input, &WTIdleRowKey) ||
         !WTIdleHeaderAvailable(input,bar)) return NO;
-    return WTIdleCurrentMode(input,bar,host,YES,WTHeaderIsFree(input,bar,host)) == WTIdleStarterCandidates;
+    return WTIdleCurrentMode(bar,host,YES,WTHeaderIsFree(input,bar,host)) == WTIdleStarterCandidates;
+}
+
+// Read only real UI controls on the current host's default tool panel.
+static UIView *WTIdleCenter(UIView *input) {
+    UIView *root = WTLogoAncestor(input, @"WBRootInputView");
+    if (!root || !WTIdleMethod(object_getClass(root), @"controlCenter", "@16@0:8")) return nil;
+    UIView *center = WTObject(root, NSSelectorFromString(@"controlCenter"));
+    return [center isKindOfClass:NSClassFromString(@"WBControlCenterView")] ? center : nil;
+}
+
+static UIView *WTIdleMenu(UIView *center) {
+    if (!center.window || !WTIdleHostVersionKnown() ||
+        !WTIdleMethod(object_getClass(center), @"mainContentView", "@16@0:8") ||
+        !WTIdleMethod(object_getClass(center), @"contentView", "@16@0:8") ||
+        !WTKeyboardViewFlag(center, NSSelectorFromString(@"showing"))) return nil;
+    UIView *main = WTObject(center, NSSelectorFromString(@"mainContentView"));
+    if (![main isKindOfClass:NSClassFromString(@"WBCCMainView")] ||
+        main != WTObject(center, NSSelectorFromString(@"contentView")) ||
+        main.window != center.window) return nil;
+    // Never search a nested feature panel (clipboard, voice or user content).
+    UIView *presented = WTIdleMethod(object_getClass(main), @"presentedView", "@16@0:8") ?
+        WTObject(main, NSSelectorFromString(@"presentedView")) : nil;
+    if ([presented isKindOfClass:UIView.class] && presented.window && !presented.hidden && presented.alpha >= .01) return nil;
+    return main;
+}
+
+static BOOL WTIdleNativeControl(UIControl *control, UIView *main) {
+    if (![control isKindOfClass:UIControl.class] || !control.enabled || !control.window ||
+        control.window != main.window || ![control isDescendantOfView:main]) return NO;
+    for (UIView *view = control; view; view = view.superview) {
+        if (view.hidden || view.alpha < .01 || !view.userInteractionEnabled) return NO;
+        if (view == main) break;
+    }
+    if (WTIdleMethod(object_getClass(control), @"dimmed", "B16@0:8") &&
+        WTKeyboardViewFlag(control, NSSelectorFromString(@"dimmed"))) return NO;
+    if (WTIdleMethod(object_getClass(control), @"editing", "B16@0:8") &&
+        WTKeyboardViewFlag(control, NSSelectorFromString(@"editing"))) return NO;
+    if (control.allControlEvents & UIControlEventTouchUpInside) return YES;
+    return [control isKindOfClass:NSClassFromString(@"WBControlItem")] &&
+        WTIdleMethod(object_getClass(control), @"action", "v16@0:8") &&
+        WTIdleMethod(object_getClass(control), @"actionHandler", "@?16@0:8") &&
+        WTObject(control, NSSelectorFromString(@"actionHandler")) != nil;
+}
+
+static NSString *WTIdleNativeTitle(UIControl *control) {
+    id text = nil;
+    if ([control isKindOfClass:NSClassFromString(@"WBControlItem")] &&
+        WTIdleMethod(object_getClass(control), @"normalTitle", "@16@0:8"))
+        text = WTObject(control, NSSelectorFromString(@"normalTitle"));
+    if (![text isKindOfClass:NSString.class] && [control isKindOfClass:WTToolBarButtonClass])
+        text = WTObject(control, NSSelectorFromString(@"desc"));
+    if (![text isKindOfClass:NSString.class] || ![text length])
+        text = [control isKindOfClass:UIButton.class] ? ((UIButton *)control).currentTitle : nil;
+    if (![text isKindOfClass:NSString.class] || ![text length]) text = control.accessibilityLabel;
+    if (![text isKindOfClass:NSString.class] || ![text length] || [text length] > 56 ||
+        [text rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return nil;
+    return text;
+}
+
+static void WTIdleFindNativeControls(UIView *view, UIView *main, NSMutableDictionary *actions,
+                                    NSMutableDictionary *titles, NSMutableSet *handled, NSMutableSet *ambiguous, NSUInteger depth) {
+    if (depth > 16 || actions.count >= 96 || view.hidden || view.alpha < .01) return;
+    // Only the native command-item classes, never arbitrary text/UI controls.
+    NSArray *registered = [view isKindOfClass:UIButton.class] ?
+        [(UIButton *)view actionsForTarget:main forControlEvent:UIControlEventTouchUpInside] : nil;
+    BOOL nativeSettings = [registered containsObject:@"handleSettingButton:"];
+    BOOL nativeKeyboard = [registered containsObject:@"handleKeyboardTypeItem:"] ||
+        [registered containsObject:@"handleInputTypeItem:"];
+    if (([view isKindOfClass:NSClassFromString(@"WBControlItem")] ||
+         [view isKindOfClass:WTToolBarButtonClass] || nativeSettings || nativeKeyboard) &&
+        ![handled containsObject:view] && WTIdleNativeControl((UIControl *)view, main)) {
+        UIControl *control = (UIControl *)view;
+        NSString *title = WTIdleNativeTitle(control);
+        NSString *action = nil;
+        if (nativeSettings) { action = @"settings"; title = title ?: @"设置"; }
+        else if ([view isKindOfClass:WTToolBarButtonClass]) action = WTToolbarSlot((UIButton *)view);
+        else if (title.length) action = [@"control." stringByAppendingString:title];
+        // Developer diagnostics are not ordinary shortcuts. No inferred
+        // handlers, synthetic keyboard input or saved selectors are allowed.
+        if (WTValidIdleShortcutAction(action) && title.length &&
+            [title rangeOfString:@"debug" options:NSCaseInsensitiveSearch].location == NSNotFound &&
+            [title rangeOfString:@"调试"].location == NSNotFound && ![ambiguous containsObject:action]) {
+            if (actions[action] && actions[action] != control) {
+                // Duplicate native titles/IDs need a real unambiguous live item.
+                [actions removeObjectForKey:action];
+                [titles removeObjectForKey:action];
+                [ambiguous addObject:action];
+            } else {
+                actions[action] = control;
+                titles[action] = title;
+            }
+        }
+    }
+    for (UIView *child in view.subviews) WTIdleFindNativeControls(child, main, actions, titles, handled, ambiguous, depth+1);
+}
+
+static NSDictionary<NSString *, UIControl *> *WTIdleNativeActions(UIView *main, NSDictionary **names) {
+    NSMutableDictionary *actions = [NSMutableDictionary new], *titles = [NSMutableDictionary new];
+    NSMutableSet *handled = [NSMutableSet new];
+    for (NSArray *entry in WTIdleShortcutDefinitions()) {
+        NSString *getter = entry[3]; // A compile-time allowlist, never a saved selector.
+        if (!getter.length || !WTIdleMethod(object_getClass(main), getter, "@16@0:8")) continue;
+        UIControl *control = WTObject(main, NSSelectorFromString(getter));
+        if (!WTIdleNativeControl(control, main)) continue;
+        actions[entry[0]] = control;
+        titles[entry[0]] = WTIdleNativeTitle(control) ?: entry[1];
+        [handled addObject:control];
+    }
+    WTIdleFindNativeControls(main, main, actions, titles, handled, [NSMutableSet new], 0);
+    if (names) *names = [titles copy];
+    return actions;
+}
+
+static void WTIdleObserveControlCenter(UIView *center) {
+    if (!NSThread.isMainThread || ![WTRegion(@"toolbar")[@"idle"] boolValue]) return;
+    UIView *menu = WTIdleMenu(center);
+    if (!menu) return;
+    static __weak UIView *lastMenu;
+    static NSTimeInterval lastCheck;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (lastMenu == menu && now - lastCheck < .6) return;
+    lastMenu = menu; lastCheck = now;
+    NSDictionary *names = nil;
+    WTIdleNativeActions(menu, &names);
+    WTObserveIdleShortcutTools(names);
+}
+
+static BOOL WTIdleShowCenter(UIView *input, id host, BOOL animated) {
+    // Same options as an ordinary Logo tap in 755/759.
+    NSString *show = @"showControlCenterWithOptions:userInfo:animated:callback:";
+    if (WTIdleMethod(object_getClass(host), show, "v44@0:8Q16@24B32@?36")) {
+        ((void (*)(id,SEL,NSUInteger,id,BOOL,id))objc_msgSend)(host,NSSelectorFromString(show),0,nil,animated,nil);
+        return YES;
+    }
+    if (WTIdleMethod(object_getClass(input), @"handleLogoButtonEvent:", "v24@0:8@16")) {
+        id logo = WTObject(input, NSSelectorFromString(@"logoButton"));
+        if (!logo) return NO;
+        ((void (*)(id,SEL,id))objc_msgSend)(input,NSSelectorFromString(@"handleLogoButtonEvent:"),logo);
+        return YES;
+    }
+    return NO;
+}
+
+// Leave the idle strip beneath native panels; dismissal restores candidates.
+static void WTIdleOpenTools(WTIdleStrip *row, BOOL clipboard) {
+    UIView *input = row.input;
+    UIView *bar = WTObject(input, NSSelectorFromString(@"topBar"));
+    id host = WTIdleHost(bar);
+    if (row.toolsButton.hidden || !WTIdleStillOwns(input, row, bar, host) || !WTIdleHostVersionKnown() ||
+        ![input isKindOfClass:NSClassFromString(@"WBMainInputView")] ||
+        WTKeyboardViewFlag(host, NSSelectorFromString(@"isShowingControlCenter"))) return;
+    if (clipboard && WTIdleMethod(object_getClass(input), @"showPasteboardListView:", "v20@0:8B16")) {
+        // Existing native clipboard path. No clipboard contents are accessed.
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(input, NSSelectorFromString(@"showPasteboardListView:"), YES);
+    } else if (WTIdleShowCenter(input, host, YES)) {
+        __weak UIView *owner = input;
+        // Capture only menu labels after the ordinary opening animation.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 700 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            UIView *current = owner;
+            if (current && current == WTInputRoot) WTIdleObserveControlCenter(WTIdleCenter(current));
+        });
+    }
+}
+
+static void WTIdleDispatchShortcut(WTIdleStrip *row, NSString *action) {
+    if (!NSThread.isMainThread || !WTIdleHostVersionKnown() || !WTValidIdleShortcutAction(action) ||
+        [action isEqual:@"none"] || row.toolsButton.hidden) return;
+    UIView *input = row.input, *bar = WTObject(input, NSSelectorFromString(@"topBar"));
+    id host = WTIdleHost(bar);
+    if (!input.window || input != WTInputRoot || row.window != input.window ||
+        ![input isKindOfClass:NSClassFromString(@"WBMainInputView")]) return;
+    BOOL showing = WTKeyboardViewFlag(host, NSSelectorFromString(@"isShowingControlCenter"));
+    if (showing) {
+        if ([action isEqual:@"toggle"] || [action isEqual:@"close"]) {
+            UIView *center = WTIdleCenter(input);
+            UIControl *back = WTObject(center, NSSelectorFromString(@"backButton"));
+            // The native back button retains all normal confirmation logic.
+            if (WTIdleNativeControl(back, center))
+                [back sendActionsForControlEvents:UIControlEventTouchUpInside];
+        }
+        return;
+    }
+    if ([action isEqual:@"close"] || !WTIdleStillOwns(input, row, bar, host)) return;
+    if ([action isEqual:@"open"] || [action isEqual:@"toggle"] || [action isEqual:@"clipboard"]) {
+        WTIdleOpenTools(row, [action isEqual:@"clipboard"]);
+        return;
+    }
+    // Open the native panel once, without a custom transition. The next UI
+    // turn uses only the selected, live, enabled native item. If the host
+    // withholds it for this account/version/permission, leave the native menu
+    // open for the user instead of guessing an implementation.
+    if (!WTIdleShowCenter(input, host, NO)) return;
+    __weak UIView *owner = input;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *current = owner;
+        if (!current.window || current != WTInputRoot) return;
+        UIView *center = WTIdleCenter(current), *menu = WTIdleMenu(center);
+        if (!menu) return;
+        NSDictionary *names = nil;
+        NSDictionary *actions = WTIdleNativeActions(menu, &names);
+        WTObserveIdleShortcutTools(names);
+        UIControl *control = actions[action];
+        if (!WTIdleNativeControl(control, menu)) return;
+        if (control.allControlEvents & UIControlEventTouchUpInside)
+            [control sendActionsForControlEvents:UIControlEventTouchUpInside];
+        else if ([control isKindOfClass:NSClassFromString(@"WBControlItem")] &&
+                 WTIdleMethod(object_getClass(control), @"action", "v16@0:8"))
+            ((void (*)(id,SEL))objc_msgSend)(control,NSSelectorFromString(@"action"));
+    });
 }
 
 // Verified on 755 and 759: insertTextDocument:(NSString *) delegates to the native
@@ -2455,8 +2709,6 @@ static void WTUpdateIdleHeader(UIView *input) {
     CGFloat compact = WTTopGapHasConfiguredCap() ? 0 : [toolbar[@"compact"] doubleValue];
     BOOL idle = [toolbar[@"idle"] boolValue];
     if (!idle && objc_getAssociatedObject(input, &WTIdleCachedRowKey)) WTIdleReleaseCachedRow(input);
-    if (!idle && objc_getAssociatedObject(input, &WTIdleToolsKey))
-        objc_setAssociatedObject(input, &WTIdleToolsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!idle && !compact && !row && !old && !objc_getAssociatedObject(input,&WTIdleOwnsChromeKey)) return;
     UIView *bar = WTObject(input, NSSelectorFromString(@"topBar"));
     UIView *board = WTObject(input, NSSelectorFromString(@"keyboardView"));
@@ -2464,15 +2716,12 @@ static void WTUpdateIdleHeader(UIView *input) {
     if (![board isKindOfClass:UIView.class]) board = nil;
     id host = WTIdleHost(bar);
     BOOL available = WTIdleHeaderAvailable(input,bar);
-    // Once the requested temporary tool has opened, resume idle suggestions on returning.
-    if (objc_getAssociatedObject(input, &WTIdleToolsKey) && (!available || !WTIdleChineseBoard(WTIdlePanel(host))))
-        objc_setAssociatedObject(input, &WTIdleToolsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     BOOL freeBar = available && WTHeaderIsFree(input,bar,host);
-    WTIdleMode mode = WTIdleCurrentMode(input,bar,host,available,freeBar);
+    WTIdleMode mode = WTIdleCurrentMode(bar,host,available,freeBar);
     CGRect frame = mode == WTIdleStarterCandidates ? WTIdleRowFrame(input,bar,board) : CGRectZero;
     BOOL show = CGRectGetWidth(frame) >= 78 && CGRectGetHeight(frame) >= 24;
     if (!show && row) WTIdleDetachRow(input);
-    WTIdleSetChrome(input,bar,show || mode == WTIdleNativeCandidates);
+    WTIdleSetChrome(input,bar,show || mode == WTIdleNativeCandidates,NO);
     if (show) {
         if (!row) {
             row = objc_getAssociatedObject(input,&WTIdleCachedRowKey);
@@ -2488,6 +2737,11 @@ static void WTUpdateIdleHeader(UIView *input) {
         else if (input.subviews.lastObject != row) [input bringSubviewToFront:row];
         row.headerHeight = CGRectGetHeight(frame);
         if (!CGRectEqualToRect(row.frame,frame)) row.frame = frame;
+        BOOL hidden = [WTCurrent[WTIdleToolsVisible] isEqual:@NO];
+        if (row.toolsButton.hidden != hidden) {
+            row.toolsButton.hidden = hidden;
+            [row setNeedsLayout];
+        }
         WTIdleInstallNativeRenderer(row, host);
         if (row.styledSettings != WTCurrent || row.styledStyle != bar.traitCollection.userInterfaceStyle || !row.lastInk) {
             row.styledSettings = WTCurrent; row.styledStyle = bar.traitCollection.userInterfaceStyle;
@@ -2502,7 +2756,20 @@ static void WTUpdateIdleHeader(UIView *input) {
             }
             CGFloat size = [(WTCandidateSize() ?: @(stock ? stock.pointSize : 18)) doubleValue];
             UIFont *font = WTThemeFont(WTCurrent,stock ? [stock fontWithSize:size] : [UIFont systemFontOfSize:size]);
-            row.lastInk = ink; row.tintColor = ink;
+            row.lastInk = ink; row.tintColor = ink; row.toolsButton.tintColor = ink;
+            row.toolsSize = [(WTElementMetric(WTCurrent, @"idleTools", @"iconSize") ?:
+                              WTDefaultMetric(@"idleTools", @"iconSize")) doubleValue];
+            row.toolsOffset = CGPointMake([WTElementMetric(WTCurrent, @"idleTools", @"shiftX") doubleValue],
+                                          [WTElementMetric(WTCurrent, @"idleTools", @"shiftY") doubleValue]);
+            UIImage *custom = hidden ? nil : WTThemeImage(WTCurrent, @"idleTools");
+            UIImage *symbol = [UIImage systemImageNamed:WTIdleShortcutSymbol(WTCurrent)] ?:
+                [UIImage systemImageNamed:@"square.grid.2x2"];
+            row.toolsGlyph.image = hidden ? nil : custom ? [custom imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal] :
+                [symbol imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            row.toolsButton.accessibilityLabel = WTIdleShortcutTitle(WTIdleShortcutAction(WTCurrent, NO));
+            row.toolsButton.accessibilityHint = [NSString stringWithFormat:@"下滑：%@；长按：剪贴板",
+                WTIdleShortcutTitle(WTIdleShortcutAction(WTCurrent, YES))];
+            row.toolsGlyph.tintColor = ink;
             if (row.nativeRender) WTCandidateRefresh(row.nativeRender);
             for (UIButton *button in row.wordButtons) {
                 [button setTitleColor:ink forState:UIControlStateNormal];
@@ -2521,7 +2788,8 @@ static void WTUpdateIdleHeader(UIView *input) {
     CGRect base = old && CGRectEqualToRect(board.frame, [old[2] CGRectValue]) ? [old[1] CGRectValue] : board.frame;
     CGRect adjusted = base;
     // Only reclaim a verified empty gap. Keep the keyboard bottom fixed and never move the candidate hit targets.
-    if (!show && freeBar && compact > 0 && [toolbar[@"hidden"] boolValue] && [toolbar[@"logoHidden"] boolValue] &&
+    if (!show && freeBar && compact > 0 &&
+        [toolbar[@"hidden"] boolValue] && [toolbar[@"logoHidden"] boolValue] &&
         ![bar isDescendantOfView:board] && ![board isDescendantOfView:bar]) {
         CGRect top = [bar convertRect:bar.bounds toView:board.superview];
         CGFloat space = MIN(base.origin.y - CGRectGetMinY(top), base.origin.y - CGRectGetMinY(board.superview.bounds));
@@ -2537,10 +2805,47 @@ static void WTUpdateIdleHeader(UIView *input) {
     else if (old) objc_setAssociatedObject(input, &WTCompactKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+static void WTControlCenterTransitions(UIView *center, SEL selector, UIView *left, UIView *right) {
+    // On 755/759 the keyboard logo and the single-row toolbar are borrowed
+    // independently and faded back in before controlCenterDidHide. A pull-down
+    // can supply only the left view. Never suppress the panel's own back button.
+    UIView *input = WTInputRoot;
+    if (input.window && [WTRegion(@"toolbar")[@"idle"] boolValue]) {
+        BOOL owned = objc_getAssociatedObject(input, &WTIdleOwnsChromeKey) != nil;
+        if (left && WTIdleSkipHeaderTransition(owned, left == WTObject(input, NSSelectorFromString(@"logoButton"))))
+            left = nil;
+        UIView *bar = WTObject(input, NSSelectorFromString(@"topBar"));
+        if (right && WTIdleSkipHeaderTransition(owned, right == WTObject(bar, NSSelectorFromString(@"toolBar"))))
+            right = nil;
+    }
+    WTOriginalCenterTransitions(center, selector, left, right);
+}
+
+static void WTControlCenterDidHide(UIView *center, SEL selector) {
+    // Recheck after the host returns any borrowed views or changes panels.
+    // The toolbar can keep its size, so layoutSubviews need not run again.
+    UIView *input = WTInputRoot;
+    UIWindow *window = center.window;
+    WTOriginalControlCenterDidHide(center, selector);
+    if (!input || input != WTInputRoot || !input.window || (window && input.window != window) ||
+        ![WTRegion(@"toolbar")[@"idle"] boolValue]) return;
+    UIView *bar = WTObject(input, NSSelectorFromString(@"topBar"));
+    if (![bar isKindOfClass:UIView.class] || ![bar isDescendantOfView:input]) return;
+    [UIView performWithoutAnimation:^{
+        // Pasting can change the native prediction state while covered.
+        WTUpdateIdleHeader(input);
+        BOOL owned = objc_getAssociatedObject(input, &WTIdleOwnsChromeKey) != nil;
+        WTIdleSetChrome(input, bar, owned, YES);
+    }];
+    // The selected tool may also have changed the active keyboard panel.
+    [input setNeedsLayout];
+}
+
 static void WTTopLayout(UIView *bar, SEL selector) {
     WTOriginalTopLayout(bar, selector);
     if (bar == WTObject(WTInputRoot, NSSelectorFromString(@"topBar"))) WTUpdateIdleHeader(WTInputRoot);
 }
+
 
 static void WTInputLayout(UIView *view, SEL selector) {
     WTOriginalInputLayout(view, selector);
@@ -2757,7 +3062,7 @@ typedef NS_ENUM(NSInteger, WTRefreshableView) {
 static WTRefreshableView WTRefreshableViewKind(UIView *view) {
     if ([view isKindOfClass:WTKeyboardKeyClass]) return WTRefreshKey;
     if ([view isKindOfClass:WTCandidateViewClass]) return WTRefreshCandidate;
-    if ([view isKindOfClass:WTSplitViewClass] || [view isKindOfClass:WTPendingClass]) return WTRefreshCandidateSplit;
+    if ([view isKindOfClass:WTSplitViewClass]) return WTRefreshCandidateSplit;
     if ([view isKindOfClass:WTCandidateCellClass]) return WTRefreshCandidateCell;
     if ([view isKindOfClass:WTFunctionToolbarClass]) return WTRefreshToolbar;
     if ([view isKindOfClass:WTToolBarButtonClass]) return WTRefreshToolbarButton;
@@ -3041,7 +3346,6 @@ static void WTObserveVisibleSettings(void) {
 static void WTKeyboardAppear(id controller, SEL selector, BOOL animated) {
     WTTrace(@"键盘即将显示");
     WTAmbientSession = YES;
-    objc_setAssociatedObject(WTInputRoot, &WTIdleToolsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     WTKeyboardController = controller;
     WTAppearingController = controller;
     WTLastAppliedRoot = nil;
@@ -3158,6 +3462,10 @@ void WTInstallKeyboardTheme(void) {
         NSSelectorFromString(@"mainTextForCurrentState"), (IMP)WTCustomReturnText, '@', 2);
     WTOriginalReturnStyle = (void (*)(id, SEL))WTReplaceMethod(WTReturnKeyClass,
         NSSelectorFromString(@"updateReturnStyle"), (IMP)WTReturnStyleChanged, 'v', 2);
+    if (WTIdleHostVersionKnown() && WTIdleMethod(key, @"setHidesContent:", "v20@0:8B16") &&
+        WTIdleMethod(key, @"hidesContent", "B16@0:8"))
+        WTOriginalHidesContent = (void (*)(UIView *, SEL, BOOL))WTReplaceMethod(key,
+            NSSelectorFromString(@"setHidesContent:"), (IMP)WTKeyHidesContent, 'v', 3);
     WTOriginalKeyLayout = (void (*)(id, SEL))WTReplaceMethod(key, @selector(layoutSubviews),
                                                             (IMP)WTKeyLayout, 'v', 2);
     WTOriginalHighlighted = (void (*)(UIView *, SEL, BOOL))WTReplaceMethod(key, @selector(setHighlighted:),
@@ -3227,8 +3535,16 @@ void WTInstallKeyboardTheme(void) {
         WTOriginalLogoAlpha = (void (*)(UIButton *, SEL, CGFloat))method_getImplementation(logoAlpha);
         class_replaceMethod(button, @selector(setAlpha:), (IMP)WTLogoSetAlpha, method_getTypeEncoding(logoAlpha));
     }
-    WTOriginalControlCenterLayout = (void (*)(UIView *, SEL))WTReplaceMethod(NSClassFromString(@"WBControlCenterView"),
+    Class center = NSClassFromString(@"WBControlCenterView");
+    WTOriginalControlCenterLayout = (void (*)(UIView *, SEL))WTReplaceMethod(center,
         @selector(layoutSubviews), (IMP)WTControlCenterLayout, 'v', 2);
+    NSString *transitions = @"setLeftTransitionView:rightTransitionView:";
+    if (WTIdleHostVersionKnown() && WTIdleMethod(center, transitions, "v32@0:8@16@24"))
+        WTOriginalCenterTransitions = (void (*)(UIView *, SEL, UIView *, UIView *))WTReplaceMethod(center,
+            NSSelectorFromString(transitions), (IMP)WTControlCenterTransitions, 'v', 4);
+    if (WTIdleHostVersionKnown() && WTIdleMethod(center, @"controlCenterDidHide", "v16@0:8"))
+        WTOriginalControlCenterDidHide = (void (*)(UIView *, SEL))WTReplaceMethod(center,
+            NSSelectorFromString(@"controlCenterDidHide"), (IMP)WTControlCenterDidHide, 'v', 2);
     WTOriginalButtonLayout = (void (*)(UIView *, SEL))WTReplaceMethod(button, @selector(layoutSubviews),
                                                       (IMP)WTButtonLayout, 'v', 2);
     WTOriginalToolLayout = (void (*)(UIView *, SEL))WTReplaceMethod(WTToolBarButtonClass, @selector(layoutSubviews),
@@ -3272,8 +3588,12 @@ void WTInstallKeyboardTheme(void) {
     Class topClass = NSClassFromString(@"WBTopBar");
     SEL pendingSel = NSSelectorFromString(@"setPendingInput:");
     Method setPending = class_getInstanceMethod(topClass,pendingSel);
-    if (setPending && !strcmp(method_getTypeEncoding(setPending),"v24@0:8@16"))
-        WTOriginalTopPending = (void (*)(UIView *,SEL,id))WTReplaceMethod(topClass,pendingSel,(IMP)WTTopPending,'v',3);
+    // WTReplaceMethod accepts only a BOOL for three-argument methods.
+    // This setter takes an object. Observe its state without rewriting the model.
+    if (setPending && !strcmp(method_getTypeEncoding(setPending),"v24@0:8@16")) {
+        WTOriginalTopPending = (void (*)(UIView *,SEL,id))method_getImplementation(setPending);
+        class_replaceMethod(topClass,pendingSel,(IMP)WTTopPending,method_getTypeEncoding(setPending));
+    }
     SEL stateSel = NSSelectorFromString(@"updateTopBarState");
     Method topState = class_getInstanceMethod(topClass,stateSel);
     if (topState && !strcmp(method_getTypeEncoding(topState),"v16@0:8"))
@@ -3282,15 +3602,6 @@ void WTInstallKeyboardTheme(void) {
     Method setWords = class_getInstanceMethod(topClass,wordsSel);
     if (setWords && !strcmp(method_getTypeEncoding(setWords),"v32@0:8@16Q24"))
         WTOriginalTopWords = (void (*)(UIView *,SEL,id,NSUInteger))WTReplaceMethod(topClass,wordsSel,(IMP)WTTopWords,'v',4);
-    WTPendingClass = NSClassFromString(@"WBPendingInputView");
-    WTOriginalPendingLayout = (void (*)(UIView *, SEL))WTReplaceMethod(WTPendingClass,
-        @selector(layoutSubviews), (IMP)WTPendingLayout, 'v', 2);
-    SEL pendingUpdate = NSSelectorFromString(@"updatePendingInput:");
-    Method pendingMethod = class_getInstanceMethod(WTPendingClass, pendingUpdate);
-    if (pendingMethod && !strcmp(method_getTypeEncoding(pendingMethod), "v24@0:8@16")) {
-        WTOriginalPendingUpdate = (void (*)(UIView *, SEL, id))method_getImplementation(pendingMethod);
-        class_replaceMethod(WTPendingClass, pendingUpdate, (IMP)WTPendingUpdate, method_getTypeEncoding(pendingMethod));
-    }
     WTOriginalDocumentChange = (void (*)(id, SEL))WTReplaceMethod(mainInput,
         NSSelectorFromString(@"hasDocumentTextDidChange"), (IMP)WTDocumentChange, 'v', 2);
     Class inputController = NSClassFromString(@"WBInputViewController");

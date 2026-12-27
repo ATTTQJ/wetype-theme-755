@@ -33,14 +33,88 @@ NSString *const WTReturnText = @"returnText";
 NSString *const WTReturnStatesKey = @"returnStates";
 NSString *const WTCandidateBackgroundVisible = @"candidateVisible";
 NSString *const WTToolbarBackgroundVisible = @"toolbarBackgroundVisible";
+NSString *const WTIdleToolsVisible = @"idleToolsVisible";
+NSString *const WTIdleToolsTapAction = @"idleToolsTapAction";
+NSString *const WTIdleToolsSwipeAction = @"idleToolsSwipeAction";
+NSString *const WTIdleToolsFollowIcon = @"idleToolsFollowIcon";
 NSString *const WTFontLibrary = @"fontLibrary";
 NSString *const WTAudioLibrary = @"audioLibrary";
 NSString *const WTRevision = @"revision";
 NSString *const WTLiveApply = @"applyWhileVisible";
 
+// WBCCMainView exposes these ordinary UI item getters in builds 755 and 759.
+// Availability remains the host's decision; this table never creates tools.
+NSArray<NSArray<NSString *> *> *WTIdleShortcutDefinitions(void) {
+    static NSArray *items;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        items = @[
+            @[@"open", @"展开全部工具", @"square.grid.2x2", @""],
+            @[@"toggle", @"展开/收起工具栏", @"square.grid.2x2", @""],
+            @[@"close", @"收起工具栏", @"chevron.up", @""],
+            @[@"none", @"无操作", @"minus.circle", @""],
+            @[@"settings", @"设置", @"gearshape", @""],
+            @[@"inputType", @"输入方式", @"keyboard", @"inputTypeControl"],
+            @[@"clipboard", @"剪贴板", @"list.clipboard", @"pasteboardItem"],
+            @[@"voice", @"语音输入", @"mic", @"voiceInputItem"],
+            @[@"handbias", @"单手键盘", @"hand.point.up.left", @"handbiasItem"],
+            @[@"handwriting", @"手写", @"pencil.tip", @"innerHWItem"],
+            @[@"hotword", @"热词", @"flame", @"hotwordItem"],
+            @[@"emoji", @"表情", @"face.smiling", @"emotionItem"],
+            @[@"quicksend", @"快捷发送", @"paperplane", @"quicSendItem"],
+            @[@"keyboardSize", @"键盘尺寸", @"arrow.up.left.and.arrow.down.right", @"rectSettingItem"],
+            @[@"rewrite", @"改写", @"pencil.line", @"rewriteItem"],
+            @[@"lab", @"实验室", @"testtube.2", @"labItem"],
+            @[@"traditional", @"简繁切换", @"character", @"traditionalItem"],
+            @[@"voiceSettings", @"语音设置", @"waveform", @"voiceInputSettingItem"],
+            @[@"augment", @"增强功能", @"plus.circle", @"augmentItem"],
+            @[@"translation", @"翻译", @"character.bubble", @"translationItem"],
+            @[@"askAI", @"问 AI", @"sparkles", @"askAIItem"],
+            @[@"customToolbar", @"自定义工具栏", @"slider.horizontal.3", @"customToolBarItem"],
+            @[@"fontFilter", @"字体", @"textformat", @"fontFilterItem"],
+            @[@"aiDrawing", @"AI 绘图", @"paintbrush", @"aiDrawingItem"],
+            @[@"textPolish", @"文字润色", @"text.badge.checkmark", @"textPolishItem"],
+            @[@"fileTransfer", @"文件传输", @"arrow.left.arrow.right", @"fileTransferItem"],
+            @[@"voiceRecorder", @"录音", @"waveform.circle", @"voiceRecorderItem"],
+        ];
+    });
+    return items;
+}
+
+BOOL WTValidIdleShortcutAction(id action) {
+    if (![action isKindOfClass:NSString.class] || ![action length] || [action length] > 64) return NO;
+    for (NSArray *item in WTIdleShortcutDefinitions()) if ([action isEqual:item[0]]) return YES;
+    // Observed, actual native toolbar IDs and exact native labels. Never use
+    // a persisted string as a selector or a command.
+    if ([action hasPrefix:@"toolbar."]) {
+        NSString *digits = [action substringFromIndex:8];
+        if (!digits.length || digits.length > 6) return NO;
+        for (NSUInteger i = 0; i < digits.length; i++)
+            if ([digits characterAtIndex:i] < '0' || [digits characterAtIndex:i] > '9') return NO;
+        return YES;
+    }
+    if ([action hasPrefix:@"control."]) {
+        NSString *name = [action substringFromIndex:8];
+        return name.length && [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound;
+    }
+    return NO;
+}
+
+NSString *WTIdleShortcutAction(NSDictionary *settings, BOOL swipe) {
+    id action = settings[swipe ? WTIdleToolsSwipeAction : WTIdleToolsTapAction];
+    return WTValidIdleShortcutAction(action) ? action : @"open";
+}
+
+NSString *WTIdleShortcutSymbol(NSDictionary *settings) {
+    if ([settings[WTIdleToolsFollowIcon] isEqual:@NO]) return @"square.grid.2x2";
+    NSString *action = WTIdleShortcutAction(settings, NO);
+    for (NSArray *item in WTIdleShortcutDefinitions()) if ([item[0] isEqual:action]) return item[2];
+    return @"bolt.circle";
+}
+
 NSDictionary *WTDefaults(void) {
     return @{WTEnabled:@NO, WTPalette:@(WTPaletteOriginal), WTRadius:@9, WTGap:@0, WTLetterKeyCapScale:@100, WTFunctionKeyCapScale:@100, WTSpaceKeyCapScale:@100, WTKeyCapOverrides:@{}, WTFont:@0,
-             WTAutoReload:@YES, WTExpandClipboard:@NO, WTCustomColors:@{}, WTSkinSurfaces:@{}, WTSkinMaterials:@{}, WTSkinLegends:@{}, WTSkinRegions:@{}, WTSkinAmbient:@{}, WTAudioGroups:@{}, WTSkinLayers:@{}, WTSkinMotion:@{}, WTSkinGlass:@{}, WTFontAsset:@{}, WTIconAssets:@{}, WTAudioAsset:@{}, WTReturnMode:@(WTReturnOriginal), WTReturnText:@"", @"elementMetrics":@{}, WTReturnStatesKey:@{}, WTLogoKey:@{}, WTCandidateBackgroundVisible:@YES, WTToolbarBackgroundVisible:@YES, WTSpaceKey:@{}, WTFontLibrary:@[], WTAudioLibrary:@[], @"colorHistory":@{}, @"favoriteColors":@[], WTKeyLayouts:@{}, WTKeyHitAreas:@{}, WTKeyRemovals:@{}, WTKeyReplacementText:@{}, WTLinkedKeyLayouts:@{}, WTKeyAppearance:@{},
+             WTAutoReload:@YES, WTExpandClipboard:@NO, WTCustomColors:@{}, WTSkinSurfaces:@{}, WTSkinMaterials:@{}, WTSkinLegends:@{}, WTSkinRegions:@{}, WTSkinAmbient:@{}, WTAudioGroups:@{}, WTSkinLayers:@{}, WTSkinMotion:@{}, WTSkinGlass:@{}, WTFontAsset:@{}, WTIconAssets:@{}, WTAudioAsset:@{}, WTReturnMode:@(WTReturnOriginal), WTReturnText:@"", @"elementMetrics":@{}, WTReturnStatesKey:@{}, WTLogoKey:@{}, WTCandidateBackgroundVisible:@YES, WTToolbarBackgroundVisible:@YES, WTIdleToolsVisible:@YES, WTIdleToolsTapAction:@"open", WTIdleToolsSwipeAction:@"open", WTIdleToolsFollowIcon:@YES, WTSpaceKey:@{}, WTFontLibrary:@[], WTAudioLibrary:@[], @"colorHistory":@{}, @"favoriteColors":@[], WTKeyLayouts:@{}, WTKeyHitAreas:@{}, WTKeyRemovals:@{}, WTKeyReplacementText:@{}, WTLinkedKeyLayouts:@{}, WTKeyAppearance:@{},
              WTKeySwaps:@[], WTKeyColorMode:@YES, WTKeyShadowMode:@YES, WTGlobalKeyShadow:@{}};
 }
 
@@ -57,8 +131,9 @@ NSSet<NSString *> *WTLayerImageNames(NSDictionary *settings) {
 }
 
 static BOOL WTSkinNumber(id number, double low, double high) {
-    return [number isKindOfClass:NSNumber.class] && isfinite([number doubleValue]) &&
-           [number doubleValue] >= low && [number doubleValue] <= high;
+    if (![number isKindOfClass:NSNumber.class]) return NO;
+    double value = [number doubleValue];
+    return isfinite(value) && value >= low && value <= high;
 }
 
 // [minimum, maximum, preview default]. Absent values leave native metrics alone.
@@ -84,6 +159,7 @@ static BOOL WTValidSkinRegions(id regions) {
         NSDictionary *item = regions[name];
         if (!limits || ![item isKindOfClass:NSDictionary.class] || !item.count) return NO;
         if ([name isEqual:@"panel"] && item[@"extraTopBandHeight"] && item[@"extraTopBandLimit"]) return NO;
+        NSArray *colorFields = nil;
         for (NSString *key in item) {
             id value = item[key];
             NSArray *range = limits[key];
@@ -94,12 +170,12 @@ static BOOL WTValidSkinRegions(id regions) {
                        ([name isEqual:@"return"] && [key isEqual:@"enabled"])) {
                 if (value != (__bridge id)kCFBooleanTrue) return NO;
             } else {
-                NSArray *fields = [name isEqual:@"panel"] ? @[@"lightStroke",@"darkStroke"] :
+                if (!colorFields) colorFields = [name isEqual:@"panel"] ? @[@"lightStroke",@"darkStroke"] :
                     [name isEqual:@"toolbar"] ? @[@"lightFill",@"darkFill",@"lightInk",@"darkInk"] :
                     [name isEqual:@"return"] ? @[@"lightEmpty",@"darkEmpty",@"lightActive",@"darkActive"] :
                     @[@"lightFill",@"darkFill",@"lightInk",@"darkInk",@"lightFocus",@"darkFocus",@"lightAccent",@"darkAccent",
                       @"lightSelected",@"darkSelected",@"lightPending",@"darkPending"];
-                if (![fields containsObject:key] || !WTValidColorComponents(value)) return NO;
+                if (![colorFields containsObject:key] || !WTValidColorComponents(value)) return NO;
             }
         }
     }
@@ -147,6 +223,19 @@ BOOL WTMigrateSkinRegionStyle(NSMutableDictionary *style) {
     return YES;
 }
 
+static BOOL WTIdleMetricInRange(id value, double minimum, double maximum) {
+    if (!value) return YES; // Older themes inherit the aligned position and default size.
+    if (![value isKindOfClass:NSNumber.class]) return NO;
+    double points = [value doubleValue];
+    return isfinite(points) && points >= minimum && points <= maximum;
+}
+
+BOOL WTValidIdleToolsMetrics(NSDictionary *metrics) {
+    return WTIdleMetricInRange(metrics[@"idleTools.iconSize"], 8, 36) &&
+           WTIdleMetricInRange(metrics[@"idleTools.shiftX"], -WTIdleOffsetLimit, WTIdleOffsetLimit) &&
+           WTIdleMetricInRange(metrics[@"idleTools.shiftY"], -WTIdleOffsetLimit, WTIdleOffsetLimit);
+}
+
 BOOL WTValidKeyCapScale(id value) {
     if (![value isKindOfClass:NSNumber.class]) return NO;
     double scale = [value doubleValue];
@@ -155,8 +244,9 @@ BOOL WTValidKeyCapScale(id value) {
 
 BOOL WTKeyCapSizingActive(NSDictionary *settings) {
     if ([settings[WTKeyCapOverrides] count]) return YES;
-    for (NSString *field in @[WTLetterKeyCapScale, WTFunctionKeyCapScale, WTSpaceKeyCapScale, WTKeyCapScale]) {
-        NSNumber *value = settings[field];
+    NSString * const __unsafe_unretained fields[] = { WTLetterKeyCapScale, WTFunctionKeyCapScale, WTSpaceKeyCapScale, WTKeyCapScale };
+    for (NSUInteger i = 0; i < sizeof(fields) / sizeof(*fields); i++) {
+        NSNumber *value = settings[fields[i]];
         if (WTValidKeyCapScale(value) && value.integerValue != 100) return YES;
     }
     return NO;
@@ -198,9 +288,11 @@ NSString *WTKeyCapGroupForKey(NSString *panel, NSString *key) {
 NSInteger WTKeyCapScaleForKey(NSDictionary *settings, NSString *panel, NSString *key, NSArray<NSString *> *liveKeys) {
     NSDictionary *entries = panel.length ? settings[WTKeyCapOverrides][panel] : nil;
     NSNumber *scale = key.length ? entries[key] : nil;
-    if (!scale && entries.count && key.length && liveKeys.count) scale = WTLocalKeyMap(entries, liveKeys)[key];
-    if (!WTValidKeyCapScale(scale)) scale = settings[WTKeyCapGroupForKey(panel, key)];
-    if (!WTValidKeyCapScale(scale)) scale = settings[WTKeyCapScale];
+    if (!scale && entries.count && key.length && liveKeys.count) scale = WTLocalKeyValue(entries, key, liveKeys);
+    if (WTValidKeyCapScale(scale)) return scale.integerValue;
+    scale = settings[WTKeyCapGroupForKey(panel, key)];
+    if (WTValidKeyCapScale(scale)) return scale.integerValue;
+    scale = settings[WTKeyCapScale];
     return WTValidKeyCapScale(scale) ? scale.integerValue : 100;
 }
 
@@ -468,8 +560,11 @@ NSDictionary *WTValidatedSettings(NSDictionary *saved) {
     valid[WTKeyAppearance] = WTValidatedKeyAppearance(saved[WTKeyAppearance]);
     valid[WTKeySwaps] = WTValidatedKeySwaps(saved[WTKeySwaps]);
     valid[WTGlobalKeyShadow] = WTValidatedShadow(saved[WTGlobalKeyShadow]);
-    for (NSString *key in @[WTKeyColorMode, WTKeyShadowMode, WTExpandClipboard]) {
+    for (NSString *key in @[WTKeyColorMode, WTKeyShadowMode, WTExpandClipboard, WTIdleToolsVisible, WTIdleToolsFollowIcon]) {
         if ([saved[key] isEqual:@YES] || [saved[key] isEqual:@NO]) valid[key] = saved[key];
+    }
+    for (NSString *key in @[WTIdleToolsTapAction, WTIdleToolsSwipeAction]) {
+        if (WTValidIdleShortcutAction(saved[key])) valid[key] = saved[key];
     }
     NSDictionary *maximum = @{WTEnabled:@1, WTPalette:@(WTPaletteMatte), WTRadius:@14, WTGap:@3, WTFont:@2,
                               WTAutoReload:@1, WTLiveApply:@1, WTReturnMode:@(WTReturnCustomImage), WTCandidateBackgroundVisible:@1, WTToolbarBackgroundVisible:@1};
@@ -488,6 +583,12 @@ NSDictionary *WTValidatedSettings(NSDictionary *saved) {
     if (WTValidKeyCapOverrides(saved[WTKeyCapOverrides])) valid[WTKeyCapOverrides] = [saved[WTKeyCapOverrides] copy];
     for (NSString *key in @[WTCustomColors, WTFontAsset, WTIconAssets, WTAudioAsset, @"elementMetrics", WTReturnStatesKey, WTLogoKey, WTSpaceKey, @"colorHistory"]) {
         if ([saved[key] isKindOfClass:NSDictionary.class]) valid[key] = saved[key];
+    }
+    if (!WTValidIdleToolsMetrics(valid[@"elementMetrics"])) {
+        NSMutableDictionary *metrics = [valid[@"elementMetrics"] mutableCopy];
+        for (NSString *key in @[@"idleTools.iconSize", @"idleTools.shiftX", @"idleTools.shiftY"])
+            if (metrics[key] && !WTValidIdleToolsMetrics(@{key:metrics[key]})) [metrics removeObjectForKey:key];
+        valid[@"elementMetrics"] = [metrics copy];
     }
     WTRewriteCaptionFontReferences(valid, ^NSString *(__unused NSString *styleKey, NSString *filename) {
         return filename;

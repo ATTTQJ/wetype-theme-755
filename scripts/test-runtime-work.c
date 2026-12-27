@@ -6,6 +6,22 @@ int main(void) {
         bool fresh=mask&1, native=mask&2, removed=mask&4, restore=mask&8;
         CHECK(WTPanelNeedsFramePass(fresh,native,removed,restore) == (mask != 3));
     }
+    // Normal -> space drag -> release -> repeated drag -> cancel.
+    for (int step=0; step<5; ++step) {
+        bool dragging = step & 1;
+        WTKeyInkPolicy letter=WTKeyInk(false,dragging,false,true,true);
+        CHECK(!letter.hideKey && letter.hideOverlay==dragging && letter.maskMain && letter.maskHint);
+        WTKeyInkPolicy language=WTKeyInk(true,dragging,false,false,false);
+        CHECK(language.hideKey && language.hideOverlay);
+        WTKeyInkPolicy replacement=WTKeyInk(false,dragging,true,false,false);
+        CHECK(replacement.hideOverlay==dragging && replacement.maskMain && replacement.maskHint);
+        WTKeyInkPolicy hint=WTKeyInk(false,dragging,false,false,true);
+        CHECK(!hint.maskMain && hint.maskHint);
+        WTKeyInkPolicy main=WTKeyInk(false,dragging,false,true,false);
+        CHECK(main.maskMain && !main.maskHint);
+    }
+    WTKeyInkPolicy restored=WTKeyInk(false,false,false,false,false);
+    CHECK(!restored.hideKey && !restored.hideOverlay && !restored.maskMain && !restored.maskHint);
     unsigned jobs=0, last=0;
     bool queued=false, known=false, pending=false;
     for (unsigned i=0; i<1000; ++i) { // one panel; worker paused

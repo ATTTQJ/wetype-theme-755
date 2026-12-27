@@ -70,14 +70,20 @@ static BOOL WTDrawLegend(WTLegendOverlay *overlay, NSDictionary *settings, NSStr
     return YES;
 }
 
+static char WTLegendOverlayKey;
+
+void WTSetLegendsHidden(UIView *host, BOOL hidden) {
+    WTLegendOverlay *overlay = objc_getAssociatedObject(host, &WTLegendOverlayKey);
+    if (overlay && overlay.hidden != hidden) overlay.hidden = hidden;
+}
+
 WTLegendMask WTUpdateKeyLegends(UIView *host, CGRect frame, NSDictionary *legend, NSDictionary *settings,
                                  NSString *main, NSString *hint, UIColor *tint, BOOL dark) {
-    static char token;
-    WTLegendOverlay *overlay = objc_getAssociatedObject(host, &token);
+    WTLegendOverlay *overlay = objc_getAssociatedObject(host, &WTLegendOverlayKey);
     if (!legend.count || frame.size.width < 4 || frame.size.height < 4) {
         if (overlay) {
             [overlay removeFromSuperview];
-            objc_setAssociatedObject(host, &token, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(host, &WTLegendOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         return 0;
     }
@@ -87,7 +93,7 @@ WTLegendMask WTUpdateKeyLegends(UIView *host, CGRect frame, NSDictionary *legend
         overlay.userInteractionEnabled = NO;
         overlay.accessibilityElementsHidden = YES;
         overlay.clipsToBounds = YES;
-        objc_setAssociatedObject(host, &token, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(host, &WTLegendOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (overlay.superview != host) [host addSubview:overlay];
     if (!CGRectEqualToRect(overlay.frame, frame)) overlay.frame = frame;

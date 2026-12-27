@@ -37,6 +37,7 @@ NSArray<NSArray<NSString *> *> *WTIconSlots(void) {
         @[@"language", @"中英切换键", @"character.bubble"],
         @[@"globe", @"键盘内切换键", @"globe"],
         @[@"candidateExpand", @"候选栏展开键", @"chevron.down"],
+        @[@"idleTools", @"空闲候选栏快捷键", @"square.grid.2x2"],
     ];
 }
 

@@ -6,7 +6,6 @@
 @interface WTSkinRegionEditor () <UIColorPickerViewControllerDelegate>
 @property(nonatomic, strong) UISegmentedControl *sections;
 @property(nonatomic, strong) UIStackView *controls;
-@property(nonatomic, weak) UILabel *spacingSample;
 @property(nonatomic, strong) UIBarButtonItem *backward;
 @property(nonatomic, strong) UIBarButtonItem *forward;
 @property(nonatomic, copy) NSString *colorKey;
@@ -119,11 +118,6 @@
     if (!WTSkinPreviewTick(sender)) return;
     NSDictionary *regions = [self changing:field value:value];
     if (sender.tracking) {
-        if ([field isEqual:@"spacing"] && self.spacingSample.attributedText.length >= 2) {
-            NSMutableAttributedString *sample=[self.spacingSample.attributedText mutableCopy];
-            [sample addAttribute:NSKernAttributeName value:value range:NSMakeRange(1,1)];
-            self.spacingSample.attributedText=sample;
-        }
         [self updatePreviewChromeWithRegions:regions activeCandidates:self.pressState.selectedSegmentIndex == 1];
 
     }
@@ -169,7 +163,7 @@
     BOOL dark = self.appearance.selectedSegmentIndex == 1;
     self.status.text = panel ? @"背景顶部内缩只裁切外观，不移动按键。键盘实际额外留白在插件首页「系统适配」单独设置。" :
         toolbar ? @"压缩仅作用于已隐藏的空闲工具栏，实际高度请用真键盘确认；常驻候选在插件首页设置。" :
-                  @"选词预览使用示例文字。底色尺寸不改变触摸范围，字号参与候选词宽度计算。";
+                  @"此处只调整候选词。已选汉字和拼音由微信输入法原生显示。";
     if (enter) self.status.text = @"按输入框有无文字切换回车键底色。按下时仍显示按压效果。";
     else if (!panel && self.pressState.selectedSegmentIndex != self.sections.selectedSegmentIndex - 1)
         self.status.text = toolbar ? @"切到「空闲」预览工具栏。" : @"切到「选词」预览候选栏。";
@@ -197,8 +191,8 @@
         if (toggles.count) [self.controls addArrangedSubview:WTSkinRow(toggles)];
     }
     NSDictionary *names = @{@"radius":@"圆角", @"top":@"背景顶部内缩", @"inset":@"左右内缩", @"border":@"边线宽度",
-                             @"height":@"底色高度", @"size":@"候选字号", @"compact":@"空闲工具栏压缩", @"spacing":@"字拼间距"};
-    for (NSString *field in @[@"compact",@"spacing",@"top",@"inset",@"radius",@"border",@"height",@"size"]) {
+                             @"height":@"底色高度", @"size":@"候选字号", @"compact":@"空闲工具栏压缩"};
+    for (NSString *field in @[@"compact",@"top",@"inset",@"radius",@"border",@"height",@"size"]) {
         NSArray *range = WTRegionMetrics(name)[field];
         if (!range) continue;
         UISlider *slider = WTSkinSlider();
@@ -218,24 +212,10 @@
         [self.controls addArrangedSubview:WTSkinNumberRow(self, row, slider)];
         WTSkinNumberSpec(slider, @" pt", [NSString stringWithFormat:@"%@ pt", range[2]], [field isEqual:@"border"] ? .25 : 1);
     }
-    if ([name isEqual:@"candidate"]) {
-        UILabel *sample = [UILabel new];
-        self.spacingSample = sample;
-        sample.textAlignment = NSTextAlignmentCenter;
-        NSMutableAttributedString *example = [[NSMutableAttributedString alloc] initWithString:@"今天jin'tian"];
-        UIColor *base = WTRegionColor(spec, dark, @"Ink") ?: (dark ? UIColor.whiteColor : UIColor.blackColor);
-        [example addAttribute:NSForegroundColorAttributeName value:WTRegionColor(spec, dark, @"Selected") ?: base range:NSMakeRange(0, 2)];
-        [example addAttribute:NSForegroundColorAttributeName value:WTRegionColor(spec, dark, @"Pending") ?: base range:NSMakeRange(2, example.length-2)];
-        [example addAttribute:NSKernAttributeName value:spec[@"spacing"] ?: @3 range:NSMakeRange(1, 1)];
-        sample.attributedText = example;
-        sample.backgroundColor = dark ? [UIColor colorWithWhite:.2 alpha:1] : [UIColor colorWithWhite:.93 alpha:1];
-        [sample.heightAnchor constraintEqualToConstant:34].active = YES;
-        [self.controls addArrangedSubview:sample];
-    }
     NSArray *roles = enter ? @[@"Empty",@"Active"] : panel ? @[@"Stroke"] : toolbar ? @[@"Fill",@"Ink"] :
-        @[@"Selected",@"Pending",@"Fill",@"Ink",@"Focus",@"Accent"];
+        @[@"Fill",@"Ink",@"Focus",@"Accent"];
     NSDictionary *titles = @{@"Stroke":@"外框颜色", @"Fill":@"底色", @"Ink":toolbar ? @"图标" : @"文字",
-                             @"Focus":@"首选底色", @"Accent":@"首选文字", @"Selected":@"已选汉字", @"Pending":@"待选拼音",
+                             @"Focus":@"首选底色", @"Accent":@"首选文字",
                              @"Empty":@"无文字颜色", @"Active":@"有文字颜色"};
     NSMutableArray *row = [NSMutableArray new];
     for (NSString *role in roles) {

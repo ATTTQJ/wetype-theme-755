@@ -332,13 +332,59 @@ static BOOL WTObserveShouldShowUpTitle(id owner, SEL selector, UIView *key) {
     return answer;
 }
 
+// A stored zero mask still owns an extra-only legend. Keep the mask so the
+// cursor transition needs no font lookup, geometry pass or label reconstruction.
+static char WTManagedInkKey;
+enum { WTReplacementMask = 1 << 2 };
+
+static void WTApplyKeyInk(UIView *key, NSUInteger mask, BOOL hidden, BOOL layout) {
+    BOOL replacement = (mask & WTReplacementMask) != 0;
+    WTKeyInkPolicy policy = WTKeyInk(objc_getAssociatedObject(key, &WTRemovedAlpha) != nil,
+                                    hidden, replacement, mask & WTLegendMain, mask & WTLegendHint);
+    if (policy.hideKey) {
+        // The native setter also writes the alpha of the entire key. Never
+        // remember its transient cursor-mode dimming as the normal opacity.
+        if (hidden) key.alpha = 0;
+        else WTSetRemoved(key, YES);
+        return;
+    }
+    if (replacement) {
+        WTNativePanelKeys *state = objc_getAssociatedObject(key.superview, &WTPanelStateKey);
+        NSString *name = state ? WTLayoutKeyID(key) : nil;
+        UIView *button = name && state.views[name] == key ? state.replacementButtons[name] : nil;
+        if (button && button.hidden != policy.hideOverlay) button.hidden = policy.hideOverlay;
+    } else WTSetLegendsHidden(key, policy.hideOverlay);
+
+    // On entry the original setter already zeroed the native labels. On exit
+    // it may restore 1 or 0.5 without ever invoking layoutSubviews.
+    if (!layout && hidden) return;
+    for (NSString *part in @[@"label", @"subLabel", @"imageView"]) {
+        BOOL suppress = [part isEqual:@"subLabel"] ? policy.maskHint : policy.maskMain;
+        if (!layout && !suppress) continue;
+        UIView *view = WTObject(key, NSSelectorFromString(part));
+        if (![view isKindOfClass:UIView.class]) continue;
+        NSNumber *saved = objc_getAssociatedObject(view, &WTForegroundAlpha);
+        if (suppress) {
+            if (!hidden && (!saved || view.alpha != 0))
+                objc_setAssociatedObject(view, &WTForegroundAlpha, @(view.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (view.alpha != 0) view.alpha = 0;
+        } else if (saved) {
+            if (!hidden && view.alpha == 0) view.alpha = saved.doubleValue;
+            objc_setAssociatedObject(view, &WTForegroundAlpha, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+}
+
+void WTLayoutKeyContentChanged(UIView *key, BOOL hidden) {
+    NSNumber *managed = objc_getAssociatedObject(key, &WTManagedInkKey);
+    if (!managed && !objc_getAssociatedObject(key, &WTRemovedAlpha)) return;
+    WTApplyKeyInk(key, managed.unsignedIntegerValue, hidden, NO);
+}
+
 static void WTDecorateKeyForeground(UIView *key, BOOL replacement, NSDictionary *legend) {
-    static char managed;
     BOOL active = replacement || legend != nil;
-    BOOL wasActive = objc_getAssociatedObject(key, &managed) != nil;
-    if (!active && !wasActive) return;
-    if (active != wasActive)
-        objc_setAssociatedObject(key, &managed, active ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSNumber *previous = objc_getAssociatedObject(key, &WTManagedInkKey);
+    if (!active && !previous) return;
     WTLegendMask mask = 0;
     if (replacement) legend = nil;
     if (legend) {
@@ -358,19 +404,10 @@ static void WTDecorateKeyForeground(UIView *key, BOOL replacement, NSDictionary 
         mask = WTUpdateKeyLegends(key, frame, legend, WTLayoutThemeSettings,
                                    title, WTLegendLabelText(key, @"subLabel"), tint, dark);
     } else WTUpdateKeyLegends(key, CGRectZero, nil, nil, nil, nil, nil, NO);
-    for (NSString *part in @[@"label", @"subLabel", @"imageView"]) {
-        UIView *view = WTObject(key, NSSelectorFromString(part));
-        if (![view isKindOfClass:UIView.class]) continue;
-        BOOL hide = replacement || (mask & ([part isEqual:@"subLabel"] ? WTLegendHint : WTLegendMain));
-        NSNumber *alpha = objc_getAssociatedObject(view, &WTForegroundAlpha);
-        if (hide) {
-            if (!alpha || view.alpha != 0) objc_setAssociatedObject(view, &WTForegroundAlpha, @(view.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            view.alpha = 0;
-        } else if (alpha) {
-            view.alpha = alpha.doubleValue;
-            objc_setAssociatedObject(view, &WTForegroundAlpha, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-    }
+    NSUInteger bits = replacement ? WTReplacementMask : (NSUInteger)mask;
+    if (active != (previous != nil) || bits != previous.unsignedIntegerValue)
+        objc_setAssociatedObject(key, &WTManagedInkKey, active ? @(bits) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    WTApplyKeyInk(key, bits, WTKeyContentHidden(key), YES);
 }
 
 static UIView *WTMakeNativeAlias(UIView *panel, WTActionTemplate *source) {

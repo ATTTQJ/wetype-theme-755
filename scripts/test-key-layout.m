@@ -19,6 +19,11 @@ static void WTTestGeometry(void) {
     CGRect first = CGRectMake(10, 20, 40, 40), second = CGRectMake(60, 20, 40, 40);
     NSDictionary *base = @{@"1:A":[NSValue valueWithCGRect:first], @"2:B":[NSValue valueWithCGRect:second]};
     NSArray *keys = base.allKeys;
+    NSMutableDictionary *mutable = [base mutableCopy];
+    NSDictionary *unchanged = WTResolveKeyGeometry(bounds, @"5", mutable, @{}, @{}, @[], nil, nil, nil);
+    [mutable removeAllObjects];
+    WTRequire([unchanged isEqual:base] && !WTResolveKeyGeometry(CGRectZero, @"5", base, @{}, @{}, @[], nil, nil, nil),
+              "no-custom-layout fast path returns an independent result and retains invalid-board guard");
     WTRequire([WTLiveKey(@"ini:A", keys) isEqual:@"1:A"] && [WTLiveKey(@"87:KEY_B", keys) isEqual:@"2:B"],
               "resolve unique imported keys");
     WTRequire(!WTLiveKey(@"ini:X", @[@"1:X", @"2:X"]) &&
@@ -82,6 +87,22 @@ static void WTTestGeometry(void) {
     CGRect largerC = WTKeyCapRectInCell(diagonal,0,150,cells[@"C"].CGRectValue);
     largerA = WTKeyCapRectInCell(a,0,150,cells[@"A"].CGRectValue);
     WTRequire(CGRectIsEmpty(CGRectIntersection(largerA,largerC)), "diagonal caps share a divider rather than overlapping corners");
+    // A large board exercises the spill buffer. Gaps split at the midpoint;
+    // an empty native key must not shrink a neighboring cell.
+    NSMutableDictionary *grid = [NSMutableDictionary new];
+    for (NSUInteger y = 0; y < 10; y++) for (NSUInteger x = 0; x < 10; x++) {
+        NSString *name = [NSString stringWithFormat:@"%lu:%lu", (unsigned long)y, (unsigned long)x];
+        grid[name] = [NSValue valueWithCGRect:CGRectMake(x*20+2, y*20+2, 16, 16)];
+    }
+    grid[@"empty"] = [NSValue valueWithCGRect:CGRectZero];
+    cells = WTKeyCapCells(grid, CGRectMake(0,0,200,200));
+    WTRequire(cells.count == 100 && !cells[@"empty"] && !WTKeyCapCells(grid, CGRectZero).count,
+              "empty frames and board are excluded");
+    for (NSUInteger y = 0; y < 10; y++) for (NSUInteger x = 0; x < 10; x++) {
+        NSString *name = [NSString stringWithFormat:@"%lu:%lu", (unsigned long)y, (unsigned long)x];
+        WTRequire(CGRectEqualToRect(cells[name].CGRectValue, CGRectMake(x*20,y*20,20,20)),
+                  "unpacked large-board geometry is identical");
+    }
     NSDictionary *board = @{@"1:SPACE":[NSValue valueWithCGRect:first], @"2:CHANGE":[NSValue valueWithCGRect:second]};
     NSDictionary *rules = @{@"5":@{@"ini:CHANGE":@"space"}, @"1":@{@"ini:ABC":@"space"}};
     WTRequire([WTValidatedRemovals(rules) isEqual:rules] &&
@@ -99,6 +120,27 @@ static void WTTestGeometry(void) {
     NSArray *touch = @[@.25,@.25,@.5,@.5];
     NSDictionary *areas = WTValidatedHitAreas(@{@"5":@{@"1:A":touch, @"2:B":@[@0,@0,@.49,@1]}});
     WTRequire([areas isEqual:@{@"5":@{@"1:A":touch}}], "filter excessively small touch regions");
+    // Compare the optimized one-pass validator against the old two-pass
+    // behavior, including limits where rejected hit regions consume a slot.
+    NSMutableDictionary *many = [NSMutableDictionary new];
+    for (NSUInteger p = 0; p < 52; p++) {
+        NSMutableDictionary *entries = [NSMutableDictionary new];
+        for (NSUInteger k = 0; k < 100; k++)
+            entries[[NSString stringWithFormat:@"key%lu", (unsigned long)k]] = p % 2 && k % 2 ? touch : @[@0,@0,@.49,@1];
+        many[[NSString stringWithFormat:@"panel%lu", (unsigned long)p]] = [entries copy];
+    }
+    NSDictionary *layouts = WTValidatedKeyLayouts(many);
+    NSMutableDictionary *filtered = [NSMutableDictionary new];
+    for (NSString *panel in layouts) {
+        NSMutableDictionary *hits = [NSMutableDictionary new];
+        for (NSString *name in layouts[panel]) {
+            NSArray *item = layouts[panel][name];
+            CGRect rect = WTKeyLayoutRect(item);
+            if (rect.size.width >= .5 && rect.size.height >= .5) hits[name] = item;
+        }
+        if (hits.count) filtered[panel] = hits;
+    }
+    WTRequire([WTValidatedHitAreas(many) isEqual:filtered], "preserve panel and key quotas before filtering hit areas");
     CGRect hit = WTKeyTouchFrame(first, touch);
     WTRequire(CGRectContainsRect(first, hit) && hit.size.height == 22 && hit.size.width == 20 &&
               CGRectGetMidX(hit) == CGRectGetMidX(first) && CGRectGetMidY(hit) == CGRectGetMidY(first),
@@ -110,6 +152,20 @@ static void WTTestGeometry(void) {
 int main(void) {
     @autoreleasepool {
         WTTestGeometry();
+        // A one-key lookup must exactly match a full-map lookup for native
+        // keys, missing entries, alias conflicts and duplicate live resources.
+        NSArray *boards = @[@[@"1:A", @"2:B", @"3:SPACE"], @[@"1:A", @"2:A", @"3:B"],
+                            @[@"1:A", @"1:A", @"2:B"], @[@"ini:KEY_B", @"6:[SPACE]"], @[]];
+        NSArray *stores = @[@{}, @{@"ini:A":@125}, @{@"1:A":@100, @"ini:A":@125},
+            @{@"7:A":@110, @"ini:A":@125, @"ini:B":@80}, @{@"ini:SPACE":@150, @"3:SPACE":@50},
+            @{@"ini:B":@100, @"6:B":@80, @"2:A":@90}, @{@"ini:KEY_B":@110}];
+        for (NSArray *live in boards) for (NSDictionary *saved in stores) {
+            NSDictionary *mapped = WTLocalKeyMap(saved, live);
+            for (NSString *key in [live arrayByAddingObject:@"missing"]) {
+                id expected = mapped[key], actual = WTLocalKeyValue(saved, key, live);
+                WTRequire((!actual && !expected) || [actual isEqual:expected], "single-key mapping parity");
+            }
+        }
         NSArray *rect = WTKeyLayoutRectValues(CGRectMake(.1, .2, .2, .3));
         WTRequire(CGRectEqualToRect(WTKeyLayoutRect(rect), CGRectMake(.1, .2, .2, .3)), "rectangle round trip");
         WTRequire(CGRectIsNull(WTKeyLayoutRect(@[@0.9, @0, @0.2, @0.2])), "out-of-bounds rectangle");
